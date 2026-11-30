@@ -39,3 +39,14 @@ The database trusts the workspace supplied by the authenticated server. The SQL 
 | Local buffer hits at the root | 108 | 34 |
 
 Each figure is the median of five executions following one warm-up per configuration. The timings measure database execution on synthetic data. Both representative plans recorded zero local block reads. The benchmark used a temporary table and rolled back at the end. [Full median plans and five timings](evidence/2026-11-30-task-list-explain.json) · [Reproducible benchmark](https://github.com/thunderxu7-sketch/cospace/blob/e399e278feefcbed650cc68573d82f8aeb6ad5c5/scripts/bench-task-list.ts)
+
+## Third-inbox invitation and sign-in
+
+On November 30, 2026, a workspace owner invited a third, independently authenticated test mailbox as an editor through the [public CoSpace pilot](https://cospace-pilot.onrender.com/). The mailbox started empty and had a different account ID from each of the two earlier test inboxes. The live service used Brevo Free with a verified sender. The two messages arrived from Brevo’s shared sending domain. Times below are Beijing time (UTC+8).
+
+| Message received | What the recipient did | Result on the hosted service |
+| --- | --- | --- |
+| 14:42:34 · **加入 CoSpace 工作区** (workspace invitation) | Opened the HTTPS link from the message and confirmed the invitation. | At 14:43:17 the account opened the invited workspace with the editor role. Signing out then made the workspace endpoint return HTTP 401. |
+| 14:43:27 · **登录 CoSpace** (sign-in) | Requested a new sign-in link from the public page in a fresh browser session, then opened the second message and confirmed sign-in. | At 14:43:51 the same account returned to the same workspace as an editor. Its workspace list contained only that workspace. |
+
+The inbox supplied two distinct message IDs. Neon contained one redeemed invitation and one redeemed login link for the same user and workspace, with an active editor membership. First-time participants can now receive an administrator’s invitation beyond the original two sandbox recipients. The current free plan allows 300 sends per day. [Hosted release](https://github.com/thunderxu7-sketch/cospace/commit/0e783af116b6df19ecdf57fc7866decfafbcc47f) · [Brevo Free limits](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan)

@@ -10,6 +10,6 @@ The owner narrowed the first suggestion to “Compile feedback from the first te
 
 The team also checked what happened after the collaboration ended. Once the editor’s temporary membership was revoked, the owner could still open the document. The former editor received a 404 for that same document.
 
-The pilot uses test accounts and sample meeting notes. The hosted sign-in page is public. Email delivery currently covers the two pilot inboxes. Anyone can read the dated results.
+The pilot uses test accounts and sample meeting notes. The hosted sign-in page is public. On November 30, a third independent inbox received an invitation and a separate sign-in email. Its owner used both to enter the same workspace as an editor.
 
 [Read the acceptance record](PILOT-ACCEPTANCE.md) · [Open the hosted pilot](https://cospace-pilot.onrender.com/)

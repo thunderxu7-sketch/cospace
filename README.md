@@ -10,7 +10,7 @@ CoSpace 是一个可以实际运行的 AI 团队协作工作台。讨论、协�
 
 两位成员共同编辑一份会议纪要。AI 从原文提取两条行动项，管理员修订其中一条并指定负责人，另一位成员实时收到任务。公网试用版运行在 Render，数据保存在 Neon PostgreSQL。
 
-登录页可公开访问，工作区通过邮件邀请加入。目前两个测试邮箱已占用 MailerSend 试用名额，邀请外部团队还需完成发件域名验证和账号审核。英文案例和验收记录均可直接阅读。[服务就绪状态](https://cospace-pilot.onrender.com/api/ready)
+登录页可公开访问，工作区通过邮件邀请加入。公网已通过第三个独立邮箱的邀请和登录实收验收。英文案例和验收记录均可直接阅读。[服务就绪状态](https://cospace-pilot.onrender.com/api/ready)
 
 ![CoSpace 文档与 AI 工作流](docs/screenshots/workspace.jpg)
 
