@@ -153,6 +153,7 @@ export function registerEmailAuth(
   app.get("/api/auth/config", { config: { publicAuth: true } }, async () => ({
     mode: pilot ? "pilot" : "demo",
     emailEnabled: !!config,
+    testRecipientsOnly: config?.testRecipientsOnly ?? false,
   }));
   if (!pilot) return;
 

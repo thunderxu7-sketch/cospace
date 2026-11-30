@@ -1,7 +1,11 @@
 import { readFile } from "node:fs/promises";
 import type { Pool } from "pg";
 
-const versions = ["001-demo-schema.sql", "002-workspaces.sql"];
+const versions = [
+  "001-demo-schema.sql",
+  "002-workspaces.sql",
+  "003-workspace-rls.sql",
+];
 
 export async function migrate(db: Pool) {
   const client = await db.connect();

@@ -6,11 +6,16 @@
 
 1. 准备独立的 PostgreSQL 数据库、HTTPS 域名、Ollama 模型服务和 Resend 已验证发件地址。试用版会把选中的文档快照发送给配置的模型服务。联调使用合成材料，使用团队材料前确认模型端点和数据留存方式。
 2. 按 [环境变量示例](../.env.example) 设置 `COSPACE_MODE=pilot`、`DATABASE_URL`、`APP_ORIGIN`、`COSPACE_EMAIL_FROM`、`COSPACE_EMAIL_API_KEY`、`OLLAMA_URL` 和 `OLLAMA_MODEL`。Web、API、协作服务在同一主机的回环地址监听。使用 [Caddy 模板](../deploy/Caddyfile.example) 把 HTTPS、API 和两条 WebSocket 路由接到同一域名。在 Caddy 的环境中把 `COSPACE_PUBLIC_HOST` 设为 `APP_ORIGIN` 的主机名。自定义服务端口时，将相同的 `COSPACE_WEB_PORT`、`COSPACE_API_PORT` 和 `COSPACE_COLLAB_PORT` 提供给 Caddy 与应用。
-3. 同一套环境配置用于迁移、构建、启动和引导。应用启动会检查迁移版本。按单实例部署 Fastify 和协作服务。
+3. 先运行 `npm ci` 和 `DATABASE_URL="$MIGRATION_DATABASE_URL" npm run db:migrate`，其中 `MIGRATION_DATABASE_URL` 为所有者连接。然后创建独立的应用登录角色，在 psql 中执行下列授权。用 `\password cospace_runtime` 交互设置密码。应用和引导脚本使用这个角色的 `DATABASE_URL`。应用启动会检查迁移版本及文档和任务表的 RLS 状态，迁移凭据只留在运维端。按单实例部署 Fastify 和协作服务。
+
+```sql
+CREATE ROLE cospace_runtime LOGIN NOINHERIT;
+\password cospace_runtime
+\set runtime_role cospace_runtime
+\i deploy/grant-runtime.sql
+```
 
 ```bash
-npm ci
-npm run db:migrate
 npm run build
 npm start
 ```
@@ -29,11 +34,13 @@ npm run pilot:bootstrap -- "试用团队" admin@example.com
 
 将试用域名解析到主机并开放 80 和 443 端口。Caddy 自动签发证书。Compose 为 CoSpace 启动独立的 PostgreSQL，数据库和应用的内部端口留在容器网络内。Ollama 使用 `OLLAMA_URL` 所指定的服务，地址须能从容器访问。
 
-用 [试用环境变量示例](../deploy/pilot.env.example) 创建仓库根目录下的 `.env.pilot`，将文件权限设为 `600`。用 `openssl rand -hex 32` 生成 `COSPACE_POSTGRES_PASSWORD`，并在部署机写入已验证的 Resend 发件地址和发送密钥。
+用 [试用环境变量示例](../deploy/pilot.env.example) 创建仓库根目录下的 `.env.pilot`，将文件权限设为 `600`。用 `openssl rand -hex 32` 分别生成 `COSPACE_POSTGRES_PASSWORD` 和 `COSPACE_RUNTIME_PASSWORD`，并在部署机写入已验证的 Resend 发件地址和发送密钥。
 
 ```bash
 docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml build app
-docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml run --rm app npm run db:migrate
+# 在运维终端将 DATABASE_URL 设为容器内可达的所有者连接（主机名 db）。
+docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml run --rm -e DATABASE_URL app npm run db:migrate
+# 在 db 上执行上面的 CREATE ROLE 和授权，将角色密码设为 COSPACE_RUNTIME_PASSWORD。
 docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml up -d --wait
 docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml exec app \
   npm run pilot:bootstrap -- "试用团队" admin@example.com
@@ -41,11 +48,19 @@ docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml exec app \
 
 ## Render 免费试用
 
-将 CoSpace 部署为单实例 Docker Web Service，Dockerfile 路径为 `./deploy/Dockerfile`，在仓库根目录构建，健康检查路径填 `/api/ready`。镜像通过 Render 提供的端口接收 HTTPS 代理流量，并在启动时执行迁移。默认使用平台提供的 `onrender.com` 地址生成邀请和登录链接。发件地址和密钥都尚未设置时，服务仍可启动，`/api/auth/config` 返回 `emailEnabled: false`，登录链接和邀请请求返回 503。已有会话和已发出的有效链接可以继续使用。只设置一项时，启动会报配置错误。
+将 CoSpace 部署为单实例 Docker Web Service，Dockerfile 路径为 `./deploy/Dockerfile`，在仓库根目录构建，健康检查路径填 `/api/ready`。镜像通过 Render 提供的端口接收 HTTPS 代理流量，启动时通过应用角色检查迁移版本及 RLS。默认使用平台提供的 `onrender.com` 地址生成邀请和登录链接。发件地址和密钥都尚未设置时，服务仍可启动，`/api/auth/config` 返回 `emailEnabled: false`，登录链接和邀请请求返回 503。已有会话和已发出的有效链接可以继续使用。只设置一项时，启动会报配置错误。
 
 在 Render 中配置托管 PostgreSQL 的 `DATABASE_URL`（启用 TLS）、已验证的 `COSPACE_EMAIL_FROM`、`COSPACE_EMAIL_API_KEY` 和 `COSPACE_GROQ_API_KEY`。试用版启用 Groq 时默认使用 `openai/gpt-oss-20b`。文档原文会发送给 Groq 进行行动项提取。从可信终端使用同一份数据库和邮件配置，另加 `COSPACE_MODE=pilot` 和公网 `APP_ORIGIN`，运行 `npm run pilot:bootstrap` 创建工作区。
 
-Render 免费试用模板使用 MailerSend 的试用发件域名。选择 Sandbox，使用控制台分配的域名，将该域名下的纯邮箱地址填入 `COSPACE_EMAIL_FROM`，发送令牌填入 `COSPACE_EMAIL_API_KEY`。运行 `pilot:bootstrap` 的终端也须配置同一地址、令牌和 `COSPACE_EMAIL_API_URL=https://api.mailersend.com/v1/email`。审核前的两个收件人名额用于独立的管理员和成员测试邮箱，使用项目自己的发件域名完成 DNS 验证和账号审核后，再邀请其他团队成员。使用 Resend 已验证域名时，把服务和引导终端的地址都设置为 `https://api.resend.com/emails`。[MailerSend Sandbox 规则](https://www.mailersend.com/help/sandbox-mode-and-the-professional-trial)
+Render 模板通过 `COSPACE_EMAIL_API_URL` 配置发件服务。当前公网试用使用 Brevo，配置方法见下节。若选择 MailerSend Sandbox，使用控制台分配的域名，将该域名下的纯邮箱地址填入 `COSPACE_EMAIL_FROM`，发送令牌填入 `COSPACE_EMAIL_API_KEY`。运行 `pilot:bootstrap` 的终端也须配置同一地址、令牌和 `COSPACE_EMAIL_API_URL=https://api.mailersend.com/v1/email`。审核前的两个收件人名额用于独立的管理员和成员测试邮箱，使用项目自己的发件域名完成 DNS 验证和账号审核后，再邀请其他团队成员。使用 Resend 已验证域名时，把服务和引导终端的地址都设置为 `https://api.resend.com/emails`。[MailerSend Sandbox 规则](https://www.mailersend.com/help/sandbox-mode-and-the-professional-trial)
+
+### 使用 Brevo Free 发邀请和登录邮件
+
+在 Brevo 的 Senders 页面添加项目发件邮箱。没有认证域名时，Brevo 会向该邮箱发送验证码。确认账户已获准发事务邮件后，在 Render 设置 `COSPACE_EMAIL_API_URL=https://api.brevo.com/v3/smtp/email`、`COSPACE_EMAIL_FROM`（已验证邮箱）和 `COSPACE_EMAIL_API_KEY`（Brevo API 密钥）。三个变量一起保存，并部署支持 Brevo 的版本。使用引导脚本时也要提供这组变量。
+
+免费版每天可发 300 封。未认证自有域名时，Brevo 可能用自己的事务邮件域名作为收件人看到的发件地址。公网验收应在独立收件箱分别打开邀请和登录邮件，确认两次进入同一个工作区。[免费额度](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan) · [发件地址验证](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email) · [发件域名替换规则](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders)
+
+登录页会在输入邮箱前说明邀请流程。使用 MailerSend 分配的试用发件域名时，页面也会提示测试收件限制。如果账号已通过审核、继续沿用试用域名，可在服务环境设置 `COSPACE_MAILERSEND_APPROVED=true` 去掉该提示。切换到其他发信服务时，页面自动显示常规邀请说明。
 
 ### 发件域名和试用期限
 
@@ -61,7 +76,7 @@ Dynu 控制台要求新注册的免费三级域名超过 30 天才可创建 TXT�
 
 ## 两账号与两工作区验收
 
-准备一个空的临时 PostgreSQL 数据库，以及 Playwright Chromium，运行以下命令。测试会执行迁移并创建两组工作区数据。测试邮箱接收服务监听回环地址。
+准备一个空的临时 PostgreSQL 数据库，以及 Playwright Chromium，运行以下命令。测试以具有 CREATEROLE 的所有者执行迁移，创建临时应用角色并以该角色完成双工作区测试。测试邮箱接收服务监听回环地址。
 
 ```bash
 npx playwright install chromium

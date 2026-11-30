@@ -16,11 +16,18 @@ export function emailConfig() {
     throw new Error(
       "Pilot mode requires COSPACE_EMAIL_API_KEY, COSPACE_EMAIL_FROM and an HTTPS email endpoint.",
     );
-  const sender =
-    endpoint.origin === "https://api.mailersend.com"
-      ? { email: z.email().parse(from.trim()), name: "CoSpace" }
-      : from;
-  return { apiKey, sender, endpoint };
+  const namedSender =
+    endpoint.origin === "https://api.mailersend.com" ||
+    endpoint.origin === "https://api.brevo.com";
+  const sender = namedSender
+    ? { email: z.email().parse(from.trim()), name: "CoSpace" }
+    : from;
+  const testRecipientsOnly =
+    endpoint.origin === "https://api.mailersend.com" &&
+    typeof sender !== "string" &&
+    /@(?:test|trial)-[a-z0-9-]+\.mlsender\.net$/i.test(sender.email) &&
+    process.env.COSPACE_MAILERSEND_APPROVED !== "true";
+  return { apiKey, sender, endpoint, testRecipientsOnly };
 }
 
 export function configuredEmail() {
@@ -35,35 +42,51 @@ export async function deliverEmail(
   { apiKey, sender, endpoint }: ReturnType<typeof emailConfig>,
   { id, to, subject, text }: Message,
 ) {
-  const mailerSend = typeof sender !== "string";
-  const headers = new Headers({
-    Authorization: "Bearer " + apiKey,
-    "Content-Type": "application/json",
-  });
-  if (!mailerSend) headers.set("Idempotency-Key", id);
-  const body = mailerSend
-    ? {
+  const headers = new Headers({ "Content-Type": "application/json" });
+  let body;
+  switch (endpoint.origin) {
+    case "https://api.brevo.com":
+      headers.set("api-key", apiKey);
+      body = { sender, to: [{ email: to }], subject, textContent: text };
+      break;
+    case "https://api.mailersend.com":
+      headers.set("Authorization", "Bearer " + apiKey);
+      body = {
         from: sender,
         to: [{ email: to }],
+        subject,
+        text,
         settings: {
           track_clicks: false,
           track_opens: false,
           track_content: false,
         },
-      }
-    : { from: sender, to: [to] };
+      };
+      break;
+    default:
+      headers.set("Authorization", "Bearer " + apiKey);
+      headers.set("Idempotency-Key", id);
+      body = { from: sender, to: [to], subject, text };
+  }
   const response = await fetch(endpoint, {
     method: "POST",
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
     headers,
-    body: JSON.stringify({ ...body, subject, text }),
+    body: JSON.stringify(body),
   });
-  if (
-    !response.ok ||
-    (mailerSend &&
-      (!response.headers.get("x-message-id") ||
-        response.headers.get("x-send-paused") === "true"))
-  )
+  if (!response.ok)
     throw new Error("Email provider did not accept the message for sending");
+  if (endpoint.origin === "https://api.brevo.com") {
+    const receipt = z
+      .object({ messageId: z.string().trim().min(1) })
+      .safeParse(await response.json().catch(() => null));
+    if (!receipt.success) throw new Error("Brevo returned no message ID");
+  }
+  if (
+    endpoint.origin === "https://api.mailersend.com" &&
+    (!response.headers.get("x-message-id") ||
+      response.headers.get("x-send-paused") === "true")
+  )
+    throw new Error("MailerSend did not queue the message");
 }

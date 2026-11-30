@@ -51,6 +51,39 @@ it.each([{}, { "x-send-paused": "true", "x-message-id": "queued" }])(
     await expect(deliverEmail(emailConfig(), message)).rejects.toThrow();
   },
 );
+it("sends a plain authentication link using Brevo's transactional API", async () => {
+  const send = configure("https://api.brevo.com/v3/smtp/email");
+  send.mockResolvedValueOnce(
+    Response.json({ messageId: "<queued@example.org>" }, { status: 201 }),
+  );
+  await deliverEmail(emailConfig(), message);
+  const [url, options] = send.mock.calls[0];
+  expect(String(url)).toBe("https://api.brevo.com/v3/smtp/email");
+  const headers = new Headers(options?.headers);
+  expect(headers.get("api-key")).toBe("test-key");
+  expect(headers.has("Authorization")).toBe(false);
+  expect(JSON.parse(String(options?.body))).toEqual({
+    sender: { email: "pilot@example.org", name: "CoSpace" },
+    to: [{ email: message.to }],
+    subject: message.subject,
+    textContent: message.text,
+  });
+});
+
+it.each([
+  [201, '{"messageId":""}'],
+  [201, "{}"],
+  [201, "invalid JSON"],
+  [403, '{"message":"sender not authorized"}'],
+])(
+  "rejects Brevo responses without acceptance (%i, %s)",
+  async (status, body) => {
+    const send = configure("https://api.brevo.com/v3/smtp/email");
+    send.mockResolvedValueOnce(new Response(body, { status }));
+    await expect(deliverEmail(emailConfig(), message)).rejects.toThrow();
+  },
+);
+
 it("preserves Resend recipients and idempotency", async () => {
   const send = configure("https://api.resend.com/emails");
   await deliverEmail(emailConfig(), message);
@@ -62,6 +95,19 @@ it("preserves Resend recipients and idempotency", async () => {
     subject: message.subject,
     text: message.text,
   });
+});
+
+it("shows the recipient limit only for an unapproved MailerSend trial sender", () => {
+  configure("https://api.mailersend.com/v1/email");
+  expect(emailConfig().testRecipientsOnly).toBe(false);
+  vi.stubEnv("COSPACE_EMAIL_FROM", "pilot@test-example.mlsender.net");
+  vi.stubEnv("COSPACE_MAILERSEND_APPROVED", "");
+  expect(emailConfig().testRecipientsOnly).toBe(true);
+  vi.stubEnv("COSPACE_MAILERSEND_APPROVED", "true");
+  expect(emailConfig().testRecipientsOnly).toBe(false);
+  vi.stubEnv("COSPACE_MAILERSEND_APPROVED", "");
+  vi.stubEnv("COSPACE_EMAIL_API_URL", "https://api.brevo.com/v3/smtp/email");
+  expect(emailConfig().testRecipientsOnly).toBe(false);
 });
 
 it("allows provisioning without mail but rejects an incomplete sender configuration", () => {

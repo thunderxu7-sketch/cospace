@@ -14,7 +14,13 @@ export function emailLinkFromLocation(): EmailLink | null {
   return null;
 }
 
-export default function PilotAccess({ link }: { link: EmailLink | null }) {
+export default function PilotAccess({
+  link,
+  testRecipientsOnly = false,
+}: {
+  link: EmailLink | null;
+  testRecipientsOnly?: boolean;
+}) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -42,7 +48,9 @@ export default function PilotAccess({ link }: { link: EmailLink | null }) {
           method: "POST",
           body: JSON.stringify({ email: fields.get("email") }),
         });
-        setNotice("如果该邮箱已加入 CoSpace，请查收登录链接。");
+        setNotice(
+          "请求已处理。登录邮件只发给已加入工作区的成员。请在 15 分钟内打开链接。收件箱里找不到时，可在垃圾邮件中搜索「登录 CoSpace」。",
+        );
       }
     } catch (cause) {
       setError(
@@ -57,6 +65,17 @@ export default function PilotAccess({ link }: { link: EmailLink | null }) {
     <div className="login-shell">
       <form className="login-card pilot-form" onSubmit={submit}>
         <h1>{invitation ? "加入 CoSpace 工作区" : "登录 CoSpace"}</h1>
+        {!link && (
+          <p>
+            {testRecipientsOnly && (
+              <strong>
+                当前仅向测试邮箱发信，其他邮箱暂时收不到邀请或登录邮件。
+              </strong>
+            )}
+            首次使用请先打开管理员发来的邀请邮件，确认加入工作区。找不到邀请时，可在垃圾邮件中搜索「加入
+            CoSpace 工作区」。
+          </p>
+        )}
         {!link && (
           <label>
             邮箱

@@ -106,17 +106,68 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   expect(alpha.members).toHaveLength(1);
   expect(alpha.documents).toHaveLength(0);
   expect(alpha.user.role).toBe("owner");
+  await expect(
+    a.getByRole("heading", { name: "从第一份会议纪要开始" }),
+  ).toBeVisible();
+  const iconUrl = await a
+    .locator('head link[rel~="icon"]')
+    .first()
+    .getAttribute("href");
+  expect(iconUrl).toContain("/favicon.ico");
+  const favicon = await a.request.get(new URL(iconUrl!, origin).href);
+  expect(favicon.ok()).toBe(true);
+  expect((await favicon.body()).readUInt16LE(2)).toBe(1);
+
+  const wideViewport = a.viewportSize()!;
+  await a.setViewportSize({ width: 360, height: 740 });
+  const sidebar = (await a.locator(".pilot-sidebar").boundingBox())!;
+  const main = (await a.getByRole("main").boundingBox())!;
+  expect(sidebar.y + sidebar.height).toBeLessThanOrEqual(main.y + 1);
+  await a.getByRole("button", { name: "新建文档", exact: true }).click();
+  await expect(a.getByLabel("文档名称")).toBeFocused();
+  await a.getByRole("button", { name: "取消", exact: true }).click();
+  await a.getByRole("button", { name: "任务", exact: true }).click();
+  await expect(
+    a.getByRole("heading", { name: "还没有团队任务" }),
+  ).toBeVisible();
+  await expect(a.getByText("没有匹配的任务")).toHaveCount(0);
+  await a.getByRole("button", { name: "新建任务", exact: true }).click();
+  await expect(a.getByRole("dialog", { name: "新建任务" })).toBeVisible();
+  await a.getByRole("button", { name: "关闭新建任务" }).click();
+  await a.getByRole("button", { name: "去写文档" }).click();
+  await expect(a.getByLabel("文档名称")).toBeFocused();
+  await a.getByRole("button", { name: "取消", exact: true }).click();
+  await a.getByRole("button", { name: "邀请成员" }).click();
+  await expect(a.getByLabel("邀请邮箱")).toBeFocused();
+  await a.setViewportSize(wideViewport);
 
   const revoked = await invite(a);
   await a.getByRole("button", { name: `撤销 ${member} 的邀请` }).click();
   await join(b, revoked, "陈试用");
   await expect(b.getByText("此链接无效、已使用或已过期。")).toBeVisible();
+  await join(b, await invite(a, "viewer"), "陈试用");
+  await expect(
+    b.getByRole("heading", { name: "等待团队共享第一份文档" }),
+  ).toBeVisible();
+  await expect(b.getByRole("button", { name: "新建文档" })).toHaveCount(0);
+  await expect(b.getByRole("button", { name: "邀请成员" })).toHaveCount(0);
+  await b.getByRole("button", { name: "查看任务" }).click();
+  await expect(
+    b.getByRole("heading", { name: "还没有团队任务" }),
+  ).toBeVisible();
+  await expect(b.getByRole("button", { name: "新建任务" })).toHaveCount(0);
+  await a.getByRole("button", { name: "移除 陈试用" }).click();
+  await expect(b.getByRole("heading", { name: "登录 CoSpace" })).toBeVisible();
   const memberLink = await invite(a);
   await join(b, memberLink, "陈试用");
   await expect(
     b.getByRole("heading", { name: "Alpha", exact: true }),
   ).toBeVisible();
   const editorId = (await workspace(b)).user.id as string;
+  await expect(
+    b.getByRole("heading", { name: "从第一份会议纪要开始" }),
+  ).toBeVisible();
+  await expect(b.getByRole("button", { name: "邀请成员" })).toHaveCount(0);
   expect(
     (await write(b.request, "/invitations", { email: owner })).status(),
   ).toBe(403);
@@ -125,10 +176,14 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   await b.goto(origin);
 
   await a.getByRole("button", { name: "文档", exact: true }).click();
+  await b.getByRole("button", { name: "新建文档", exact: true }).click();
+  await b.getByLabel("文档名称").fill("编辑者正在起草的标题");
   const alphaDoc = await createDoc(a, "Alpha 会议纪要");
   await expect(
     b.getByRole("heading", { name: "Alpha 会议纪要" }),
   ).toBeVisible();
+  await expect(b.getByLabel("文档名称")).toHaveValue("编辑者正在起草的标题");
+  await b.getByRole("button", { name: "取消", exact: true }).click();
   const aEditor = a.getByRole("textbox", { name: "协作文档编辑器" });
   const bEditor = b.getByRole("textbox", { name: "协作文档编辑器" });
   await aEditor.fill("陈试用负责更新上线方案。");
@@ -183,6 +238,23 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   await expect(
     b.getByRole("textbox", { name: "任务名称 人工确认的上线任务" }),
   ).toBeVisible();
+  const desktop = b.viewportSize()!;
+  await b.setViewportSize({ width: 360, height: 740 });
+  const tableScroll = b.locator(".task-table-scroll");
+  expect(
+    await tableScroll.evaluate((el) => el.scrollWidth > el.clientWidth),
+  ).toBe(true);
+  const footer = (await b.locator(".table-footer").boundingBox())!;
+  expect(footer.x).toBeGreaterThan(0);
+  expect(footer.x + footer.width).toBeLessThan(360);
+  expect(footer.y + footer.height).toBeLessThanOrEqual(741);
+  await b.getByRole("textbox", { name: "筛选任务" }).fill("不存在的任务");
+  await expect(b.getByText("没有匹配的任务", { exact: false })).toBeVisible();
+  await b.getByRole("button", { name: "清除筛选" }).click();
+  await expect(
+    b.getByRole("textbox", { name: "任务名称 人工确认的上线任务" }),
+  ).toBeVisible();
+  await b.setViewportSize(desktop);
   const replay = await write(a.request, run + "/apply", { tasks: [] });
   expect(await replay.json()).toEqual(receipt);
   expect((await workspace(a)).tasks).toHaveLength(1);
@@ -263,13 +335,30 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
     b.getByRole("heading", { name: "Alpha", exact: true }),
   ).toBeVisible();
   expect((await workspace(b)).user.role).toBe("viewer");
+  await expect(b.getByRole("button", { name: "新建文档" })).toHaveCount(0);
   expect(
     (await write(b.request, "/documents", { title: "只读成员创建" })).status(),
   ).toBe(403);
   await b.getByRole("button", { name: "退出登录" }).click();
-  await b.getByRole("textbox", { name: "邮箱" }).fill(member);
+  await expect(
+    b.getByText(/首次使用请先打开管理员发来的邀请邮件/),
+  ).toBeVisible();
+  const outsider = "uninvited@example.test";
+  await b.getByRole("textbox", { name: "邮箱" }).fill(outsider);
   await b.getByRole("button", { name: "发送登录链接" }).click();
-  await expect(b.getByRole("status")).toContainText("查收登录链接");
+  const status = b.getByRole("status");
+  await expect(status).toContainText("请求已处理");
+  const publicNotice = await status.innerText();
+  expect((await fetch(mailOrigin + "/test/mail/" + outsider)).status).toBe(404);
+  await b.getByRole("textbox", { name: "邮箱" }).fill(member);
+  const processed = b.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/auth/login-link") &&
+      response.request().method() === "POST",
+  );
+  await b.getByRole("button", { name: "发送登录链接" }).click();
+  expect((await processed).status()).toBe(200);
+  await expect(status).toHaveText(publicNotice);
   await b.goto(await mailLink(member));
   await b.getByRole("button", { name: "确认登录" }).click();
   await expect(

@@ -1,6 +1,6 @@
 import { Server } from "@hocuspocus/server";
 import * as Y from "yjs";
-import { sql } from "./db";
+import { sql, workspaceSql } from "./db";
 import { digest, textFromXml } from "./domain";
 import type { Operation } from "../src/lib/types";
 import { appOrigin, collabPort, demoWorkspace, pilot } from "./config";
@@ -43,16 +43,21 @@ export const collab = new Server({
       `SELECT u.id,u.name,m.role,t.workspace_id,t.session_hash
        FROM tickets t JOIN users u ON u.id=t.user_id
        JOIN workspace_members m ON m.user_id=t.user_id AND m.workspace_id=t.workspace_id
-       JOIN documents d ON d.id=$2 AND d.workspace_id=t.workspace_id
        WHERE t.token=$1 AND t.expires_at>now() AND m.revoked_at IS NULL
          AND ((t.workspace_id <> $3) = $4)
-         AND (NOT $4 OR (t.document_id=d.id AND EXISTS (
+         AND (NOT $4 OR (t.document_id=$2 AND EXISTS (
            SELECT 1 FROM sessions s WHERE s.token=t.session_hash AND s.user_id=t.user_id
              AND s.workspace_id=t.workspace_id AND s.expires_at>now()
          )))`,
       [digest(token), documentName, demoWorkspace, pilot],
     );
     if (!ticket) throw new Error("Unauthorized");
+    const [document] = await workspaceSql(
+      ticket.workspace_id,
+      "SELECT id FROM documents WHERE id=$1",
+      [documentName],
+    );
+    if (!document) throw new Error("Document not found");
     connectionConfig.readOnly = ticket.role === "viewer";
     return { identity: ticket };
   },
@@ -60,10 +65,13 @@ export const collab = new Server({
     if (pilot && !(await activeCollabSession(context.identity)))
       throw new Error("Session expired");
   },
-  async onLoadDocument({ document, documentName }) {
-    const [row] = await sql("SELECT state FROM documents WHERE id=$1", [
-      documentName,
-    ]);
+  async onLoadDocument({ document, documentName, context }) {
+    const workspace = pilot ? context.identity.workspace_id : demoWorkspace;
+    const [row] = await workspaceSql(
+      workspace,
+      "SELECT state FROM documents WHERE id=$1",
+      [documentName],
+    );
     if (!row) throw new Error("Document not found");
     if (row.state) Y.applyUpdate(document, new Uint8Array(row.state));
     else if (!pilot) {
@@ -77,15 +85,18 @@ export const collab = new Server({
           ).map(paragraph),
         ),
       );
-      await sql("UPDATE documents SET state=$2 WHERE id=$1", [
-        documentName,
-        Buffer.from(Y.encodeStateAsUpdate(document)),
-      ]);
+      await workspaceSql(
+        workspace,
+        "UPDATE documents SET state=$2 WHERE id=$1",
+        [documentName, Buffer.from(Y.encodeStateAsUpdate(document))],
+      );
     }
   },
-  async onStoreDocument({ document, documentName }) {
+  async onStoreDocument({ document, documentName, lastContext }) {
+    const workspace = pilot ? lastContext.identity.workspace_id : demoWorkspace;
     const state = Buffer.from(Y.encodeStateAsUpdate(document));
-    const [saved] = await sql(
+    const [saved] = await workspaceSql(
+      workspace,
       `UPDATE documents SET state=$2,updated_at=now(),
          revision=revision+CASE WHEN state IS DISTINCT FROM $2 THEN 1 ELSE 0 END
        WHERE id=$1 RETURNING revision`,
@@ -138,7 +149,8 @@ export async function recheckDocumentConnections() {
 }
 
 export async function readSavedDoc(workspaceId: string, id: string) {
-  const [row] = await sql(
+  const [row] = await workspaceSql(
+    workspaceId,
     "SELECT state,revision FROM documents WHERE id=$1 AND workspace_id=$2",
     [id, workspaceId],
   );

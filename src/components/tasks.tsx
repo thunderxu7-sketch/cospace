@@ -12,7 +12,15 @@ import {
 } from "@tanstack/react-table";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useQueryClient } from "@tanstack/react-query";
-import { Plus, Search, Sparkles, ArrowDownUp, X } from "lucide-react";
+import {
+  Plus,
+  Search,
+  Sparkles,
+  ArrowDownUp,
+  ListChecks,
+  FileText,
+  X,
+} from "lucide-react";
 import type { Workspace, Task } from "@/lib/types";
 import { api } from "@/lib/api";
 const statuses = { todo: "待开始", doing: "进行中", done: "已完成" };
@@ -248,6 +256,36 @@ export default function Tasks({
       await client.invalidateQueries({ queryKey: ["workspace"] });
     }
   }
+  const pilot = data.mode === "pilot";
+  const emptyPilot = pilot && data.tasks.length === 0;
+  const documentAction = data.documents.length ? "打开文档" : "去写文档";
+  const actions = (
+    <div className="task-actions">
+      {(!pilot || !readonly) && (
+        <button
+          className="primary"
+          disabled={readonly}
+          onClick={() => setCreating(true)}
+        >
+          <Plus size={15} aria-hidden="true" /> 新建任务
+        </button>
+      )}
+      {(!pilot || !readonly || data.documents.length > 0) && (
+        <button
+          className={emptyPilot ? "secondary" : "text-button"}
+          disabled={!pilot && readonly}
+          onClick={onAi}
+        >
+          {pilot ? (
+            <FileText size={15} aria-hidden="true" />
+          ) : (
+            <Sparkles size={14} aria-hidden="true" />
+          )}
+          {pilot ? documentAction : "从文档提取"}
+        </button>
+      )}
+    </div>
+  );
   return (
     <section className="tasks-view">
       <div className="section-toolbar">
@@ -255,93 +293,118 @@ export default function Tasks({
           <strong>团队行动项</strong>
           <span className="muted">{data.tasks.length} 个任务</span>
         </div>
-        <div>
-          <button className="text-button" disabled={readonly} onClick={onAi}>
-            <Sparkles size={14} />
-            从文档提取
-          </button>
-          <button
-            className="primary"
-            disabled={readonly}
-            onClick={() => setCreating(true)}
-          >
-            <Plus size={15} />
-            新建任务
-          </button>
-        </div>
-      </div>
-      <div className="task-controls">
-        <label>
-          <Search size={15} />
-          <input
-            aria-label="筛选任务"
-            placeholder="搜索任务、状态或负责人…"
-            value={filter}
-            onChange={(e) => setFilter(e.target.value)}
-          />
-        </label>
-        <span>点击名称编辑 · 按 Tab 切换单元格</span>
+        {!emptyPilot && actions}
       </div>
       {error && (
         <div className="inline-error" role="alert">
           {error}
         </div>
       )}
-      <div className="task-table-scroll" ref={scroll}>
-        <div role="table" aria-label="任务表格" aria-rowcount={rows.length + 1}>
-          <div role="rowgroup" className="task-table-head">
-            {table.getHeaderGroups().map((hg) => (
-              <div role="row" className="task-row" key={hg.id}>
-                {hg.headers.map((h) => (
-                  <div role="columnheader" key={h.id}>
-                    <button onClick={h.column.getToggleSortingHandler()}>
-                      {flexRender(h.column.columnDef.header, h.getContext())}
-                      <ArrowDownUp size={11} />
-                    </button>
+      {emptyPilot ? (
+        <div className="pilot-task-empty">
+          <span className="pilot-welcome-icon" aria-hidden="true">
+            <ListChecks size={24} />
+          </span>
+          <h2>还没有团队任务</h2>
+          <p>
+            {readonly
+              ? "团队成员创建任务或确认文档里的行动项后，就能在这里查看进度。"
+              : "可以直接新建待办，也可以在文档里提取行动项。确认后的任务会出现在这里。"}
+          </p>
+          {actions}
+        </div>
+      ) : (
+        <>
+          <div className="task-controls">
+            <label>
+              <Search size={15} />
+              <input
+                aria-label="筛选任务"
+                placeholder="搜索任务、状态或负责人…"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            </label>
+            {!readonly && <span>点击名称编辑 · 按 Tab 切换单元格</span>}
+          </div>
+          <div className="task-table-scroll" ref={scroll}>
+            <div
+              role="table"
+              aria-label="任务表格"
+              aria-rowcount={rows.length + 1}
+            >
+              <div role="rowgroup" className="task-table-head">
+                {table.getHeaderGroups().map((hg) => (
+                  <div role="row" className="task-row" key={hg.id}>
+                    {hg.headers.map((h) => (
+                      <div role="columnheader" key={h.id}>
+                        <button onClick={h.column.getToggleSortingHandler()}>
+                          {flexRender(
+                            h.column.columnDef.header,
+                            h.getContext(),
+                          )}
+                          <ArrowDownUp size={11} />
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>
-            ))}
-          </div>
-          <div
-            role="rowgroup"
-            style={{ height: virtual.getTotalSize(), position: "relative" }}
-          >
-            {virtual.getVirtualItems().map((v) => {
-              const row = rows[v.index];
-              return (
-                <div
-                  role="row"
-                  className={
-                    "task-row " +
-                    (row.original.status === "done" ? "completed" : "")
-                  }
-                  key={row.id}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: "100%",
-                    height: v.size,
-                    transform: `translateY(${v.start}px)`,
-                  }}
-                >
-                  {row.getVisibleCells().map((c) => (
-                    <div role="cell" key={c.id}>
-                      {flexRender(c.column.columnDef.cell, c.getContext())}
+              <div
+                role="rowgroup"
+                style={{ height: virtual.getTotalSize(), position: "relative" }}
+              >
+                {virtual.getVirtualItems().map((v) => {
+                  const row = rows[v.index];
+                  return (
+                    <div
+                      role="row"
+                      className={
+                        "task-row " +
+                        (row.original.status === "done" ? "completed" : "")
+                      }
+                      key={row.id}
+                      style={{
+                        position: "absolute",
+                        top: 0,
+                        left: 0,
+                        width: "100%",
+                        height: v.size,
+                        transform: `translateY(${v.start}px)`,
+                      }}
+                    >
+                      {row.getVisibleCells().map((c) => (
+                        <div role="cell" key={c.id}>
+                          {flexRender(c.column.columnDef.cell, c.getContext())}
+                        </div>
+                      ))}
                     </div>
-                  ))}
-                </div>
-              );
-            })}
+                  );
+                })}
+              </div>
+            </div>
+            {rows.length === 0 && (
+              <div className="empty-state">
+                没有匹配的任务
+                {filter && (
+                  <button className="text-button" onClick={() => setFilter("")}>
+                    清除筛选
+                  </button>
+                )}
+              </div>
+            )}
           </div>
-        </div>
-        {rows.length === 0 && <div className="empty-state">没有匹配的任务</div>}
-      </div>
-      <div className="table-footer">
-        <span>{rows.length} 个行动项 · 数据与日历共享</span>
-        <span>更改自动保存</span>
-      </div>
+          <div className="table-footer">
+            <span>
+              {rows.length} 个行动项{!pilot && " · 数据与日历共享"}
+            </span>
+            {pilot && (
+              <span className="pilot-table-hint">左右滑动查看更多列</span>
+            )}
+            {!readonly && <span>更改自动保存</span>}
+          </div>
+        </>
+      )}
       {creating && (
         <div className="modal-backdrop">
           <form
