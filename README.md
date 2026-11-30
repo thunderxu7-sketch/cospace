@@ -2,7 +2,15 @@
 
 CoSpace 是一个可以实际运行的 AI 团队协作工作台。讨论、协作文档、任务、日历与预算共用一个工作区；AI 在现有工作流中提出修改，经过预览和确认后写入，并支持有条件撤销。
 
-项目为独立作品集项目，使用真实 PostgreSQL、WebSocket、Yjs 和本地模型。它不是某公司的生产项目，也没有虚构用户量或业务增长数据。
+项目为独立作品集项目，使用真实 PostgreSQL、WebSocket 和 Yjs。本地演示使用 Ollama，公网试用使用 Groq。它不是某公司的生产项目，也没有虚构用户量或业务增长数据。
+
+## 公网试用 · Hosted pilot
+
+[打开试用登录页 / Open the pilot](https://cospace-pilot.onrender.com/) · [Two-minute case study (English)](docs/PILOT-CASE-STUDY.md) · [双账号验收记录 / Acceptance record](docs/PILOT-ACCEPTANCE.md)
+
+两位成员共同编辑一份会议纪要。AI 从原文提取两条行动项，管理员修订其中一条并指定负责人，另一位成员实时收到任务。公网试用版运行在 Render，数据保存在 Neon PostgreSQL。
+
+登录页可公开访问，工作区通过邮件邀请加入。目前两个测试邮箱已占用 MailerSend 试用名额，邀请外部团队还需完成发件域名验证和账号审核。英文案例和验收记录均可直接阅读。[服务就绪状态](https://cospace-pilot.onrender.com/api/ready)
 
 ![CoSpace 文档与 AI 工作流](docs/screenshots/workspace.jpg)
 
@@ -105,6 +113,6 @@ npm run format:check
 
 ## 当前范围
 
-这是本地单工作区 MVP：演示身份、固定的 2026 年 11 月发布场景、单进程协作服务。预算采用手动保存与版本校验，目前不支持多人同时编辑同一单元格。重连后的消息与任务通过重新获取服务器快照恢复；文档通过 CRDT 合并恢复。
+默认分支的本地演示使用单工作区、演示身份、固定的 2026 年 11 月发布场景和单进程协作服务。预算采用手动保存与版本校验，目前不支持多人同时编辑同一单元格。重连后的消息与任务通过重新获取服务器快照恢复；文档通过 CRDT 合并恢复。
 
-后续产品化阶段包括正式身份系统、多工作区隔离、HTTPS/WSS 与部署配置、跨进程事件与协作服务、审计保留策略、文档历史/评论、预算协同与 Excel 导入导出。第三方画布电子表格的完整读屏能力仍需专项验证。
+公网邀请制试用使用工作区身份和 HTTPS/WSS，部署说明见[试用分支](https://github.com/thunderxu7-sketch/cospace/blob/pilot-render-free/docs/PILOT.md)。后续阶段包括跨进程事件与协作服务、审计保留策略、文档历史和评论、预算协同与 Excel 导入导出。第三方画布电子表格的完整读屏能力仍需专项验证。
