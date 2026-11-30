@@ -2,13 +2,47 @@
 
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
+import {
+  Aperture,
+  CheckCheck,
+  FileText,
+  ListChecks,
+  LogOut,
+  Plus,
+  Sparkles,
+  UserPlus,
+  Users,
+} from "lucide-react";
 import { api } from "@/lib/api";
 import type { DocContext, DocMeta, Task, Workspace } from "@/lib/types";
 import AiPanel from "./ai-panel";
 import Tasks from "./tasks";
 
 const Editor = dynamic(() => import("./editor"), { ssr: false });
+const sections = [
+  { id: "documents", label: "文档", Icon: FileText },
+  { id: "tasks", label: "任务", Icon: ListChecks },
+  { id: "members", label: "成员", Icon: Users },
+] as const;
+const roleNames = { owner: "管理员", editor: "编辑者", viewer: "只读成员" };
+const firstDocumentSteps = [
+  {
+    Icon: FileText,
+    title: "一起写纪要",
+    hint: "写清谁负责、做什么、何时完成。",
+  },
+  {
+    Icon: Sparkles,
+    title: "提取行动项",
+    hint: "文档显示「已保存」后，点击「提取行动项」。",
+  },
+  {
+    Icon: CheckCheck,
+    title: "确认并同步",
+    hint: "核对建议并点击「确认应用」，再到「任务」查看。",
+  },
+];
 type Invitation = {
   id: string;
   email: string;
@@ -26,17 +60,18 @@ export default function PilotWorkspace({
   updateTask: (task: Task, patch: Partial<Task>) => Promise<void>;
 }) {
   const client = useQueryClient();
-  const [view, setView] = useState<"documents" | "tasks" | "members">(
-    "documents",
-  );
+  const [view, setView] =
+    useState<(typeof sections)[number]["id"]>("documents");
+  const inviteEmail = useRef<HTMLInputElement>(null);
   const [id, setId] = useState("");
   const [review, setReview] = useState<{
     document: DocMeta;
     context: DocContext;
   } | null>(null);
-  const [documentForm, setDocumentForm] = useState<"create" | "rename" | null>(
-    null,
-  );
+  const [documentForm, setDocumentForm] = useState<{
+    id?: string;
+    title: string;
+  } | null>(null);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -52,6 +87,12 @@ export default function PilotWorkspace({
   });
 
   const refresh = () => client.invalidateQueries({ queryKey: ["workspace"] });
+  function openSection(tab: typeof view) {
+    setView(tab);
+    setDocumentForm(null);
+    setError("");
+    setNotice("");
+  }
   async function act(use: () => Promise<unknown>, success = "") {
     setBusy(true);
     setError("");
@@ -69,20 +110,20 @@ export default function PilotWorkspace({
   }
   function saveDocument(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const title = new FormData(event.currentTarget).get("title");
-    const creating = documentForm === "create";
-    if (!creating && !document) return;
+    if (!documentForm) return;
+    const { id: targetId, title } = documentForm;
     void act(async () => {
       const saved = await api<DocMeta>(
-        creating ? "/documents" : "/documents/" + document.id,
+        targetId ? "/documents/" + targetId : "/documents",
         {
-          method: creating ? "POST" : "PATCH",
+          method: targetId ? "PATCH" : "POST",
           workspaceId,
           body: JSON.stringify({ title }),
         },
       );
       await refresh();
       setId(saved.id);
+      if (!targetId) setReview(null);
       setDocumentForm(null);
     });
   }
@@ -104,13 +145,51 @@ export default function PilotWorkspace({
     }, "邀请邮件已发出。");
   }
 
+  const titleForm = documentForm && (
+    <form
+      className="pilot-form pilot-inline-form"
+      onSubmit={saveDocument}
+      key={documentForm.id ?? "create"}
+    >
+      <label>
+        文档名称
+        <input
+          name="title"
+          maxLength={120}
+          required
+          autoFocus
+          placeholder="例如：本周团队会议纪要"
+          value={documentForm.title}
+          onChange={(event) =>
+            setDocumentForm({
+              ...documentForm,
+              title: event.currentTarget.value,
+            })
+          }
+        />
+      </label>
+      <button className="primary" disabled={busy}>
+        保存名称
+      </button>
+      <button
+        className="text-button"
+        type="button"
+        onClick={() => setDocumentForm(null)}
+      >
+        取消
+      </button>
+    </form>
+  );
+
   return (
     <div className={"workspace pilot-workspace" + (review ? " has-ai" : "")}>
       <aside className="pilot-sidebar">
-        <a className="brand" href="/">
+        <a className="brand" href="/" aria-label="CoSpace 首页">
+          <span className="brand-mark" aria-hidden="true">
+            <Aperture size={22} />
+          </span>
           CoSpace
         </a>
-        <strong>{data.workspace.name}</strong>
         {data.workspaces.length > 1 && (
           <label className="pilot-form">
             切换工作区
@@ -139,25 +218,25 @@ export default function PilotWorkspace({
           </label>
         )}
         <nav aria-label="工作区导航">
-          {(["documents", "tasks", "members"] as const).map((tab) => (
+          {sections.map(({ id: tab, label, Icon }) => (
             <button
               key={tab}
               aria-current={view === tab ? "page" : undefined}
-              onClick={() => {
-                setView(tab);
-                setDocumentForm(null);
-                setError("");
-                setNotice("");
-              }}
+              onClick={() => openSection(tab)}
             >
-              {{ documents: "文档", tasks: "任务", members: "成员" }[tab]}
+              <Icon size={17} aria-hidden="true" /> {label}
             </button>
           ))}
         </nav>
         <div className="pilot-user">
-          <span>{data.user.name}</span>
+          <span className="pilot-identity">
+            <strong>{data.user.name}</strong>
+            <small>{roleNames[data.user.role]}</small>
+          </span>
           <button
-            className="text-button"
+            className="icon-button"
+            aria-label="退出登录"
+            title="退出登录"
             onClick={() =>
               void act(async () => {
                 await api("/logout", { method: "POST" });
@@ -166,13 +245,13 @@ export default function PilotWorkspace({
               })
             }
           >
-            退出登录
+            <LogOut size={17} aria-hidden="true" />
           </button>
         </div>
       </aside>
       <main className="main-area">
         <header className="topbar">
-          <h1>{data.workspace.name}</h1>
+          <h1 title={data.workspace.name}>{data.workspace.name}</h1>
           <span className={"connection " + (online ? "online" : "")}>
             <i />
             {online ? "实时连接" : "正在重连"}
@@ -187,9 +266,9 @@ export default function PilotWorkspace({
           {notice && <p role="status">{notice}</p>}
           {view === "documents" && (
             <>
-              <div className="section-toolbar pilot-document-toolbar">
-                <div>
-                  {document && (
+              {document && (
+                <div className="section-toolbar pilot-document-toolbar">
+                  <div>
                     <label>
                       打开文档
                       <select
@@ -208,56 +287,31 @@ export default function PilotWorkspace({
                         ))}
                       </select>
                     </label>
-                  )}
-                </div>
-                {!readonly && (
-                  <div>
-                    {document && (
+                  </div>
+                  {!readonly && (
+                    <div>
                       <button
                         className="text-button"
-                        onClick={() => setDocumentForm("rename")}
+                        onClick={() =>
+                          setDocumentForm({
+                            id: document.id,
+                            title: document.title,
+                          })
+                        }
                       >
                         重命名
                       </button>
-                    )}
-                    <button
-                      className="primary"
-                      onClick={() => setDocumentForm("create")}
-                    >
-                      新建文档
-                    </button>
-                  </div>
-                )}
-              </div>
-              {documentForm && (
-                <form
-                  className="pilot-form pilot-inline-form"
-                  onSubmit={saveDocument}
-                  key={documentForm}
-                >
-                  <label>
-                    文档名称
-                    <input
-                      name="title"
-                      maxLength={120}
-                      required
-                      defaultValue={
-                        documentForm === "rename" ? document?.title : ""
-                      }
-                    />
-                  </label>
-                  <button className="primary" disabled={busy}>
-                    保存名称
-                  </button>
-                  <button
-                    className="text-button"
-                    type="button"
-                    onClick={() => setDocumentForm(null)}
-                  >
-                    取消
-                  </button>
-                </form>
+                      <button
+                        className="primary"
+                        onClick={() => setDocumentForm({ title: "" })}
+                      >
+                        <Plus size={15} aria-hidden="true" /> 新建文档
+                      </button>
+                    </div>
+                  )}
+                </div>
               )}
+              {document && titleForm}
               {document ? (
                 <Editor
                   key={document.id}
@@ -268,7 +322,70 @@ export default function PilotWorkspace({
                   onAi={(context) => setReview({ document, context })}
                 />
               ) : (
-                <p className="muted">工作区还没有文档。</p>
+                <section
+                  className="pilot-welcome"
+                  aria-labelledby="pilot-start-title"
+                >
+                  <span className="pilot-welcome-icon" aria-hidden="true">
+                    <FileText size={27} />
+                  </span>
+                  <h2 id="pilot-start-title">
+                    {readonly
+                      ? "等待团队共享第一份文档"
+                      : "从第一份会议纪要开始"}
+                  </h2>
+                  <p>
+                    {readonly
+                      ? "你是只读成员。团队创建文档后就能在这里阅读，也可以到任务页查看已确认的行动项。"
+                      : "创建一份共享文档，和同事记下会议决定，再把要做的事同步到团队任务。"}
+                  </p>
+                  {titleForm || (
+                    <div className="pilot-welcome-actions">
+                      {readonly ? (
+                        <button
+                          className="secondary"
+                          onClick={() => openSection("tasks")}
+                        >
+                          查看任务
+                        </button>
+                      ) : (
+                        <button
+                          className="primary"
+                          onClick={() => setDocumentForm({ title: "" })}
+                        >
+                          <Plus size={16} aria-hidden="true" /> 新建文档
+                        </button>
+                      )}
+                      {owner && (
+                        <button
+                          className="secondary"
+                          onClick={() => {
+                            openSection("members");
+                            requestAnimationFrame(() =>
+                              inviteEmail.current?.focus(),
+                            );
+                          }}
+                        >
+                          <UserPlus size={16} aria-hidden="true" /> 邀请成员
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {!readonly && (
+                    <ol
+                      className="pilot-start-steps"
+                      aria-label="从纪要到任务的步骤"
+                    >
+                      {firstDocumentSteps.map(({ Icon, title, hint }) => (
+                        <li key={title}>
+                          <Icon size={18} aria-hidden="true" />
+                          <strong>{title}</strong>
+                          <p>{hint}</p>
+                        </li>
+                      ))}
+                    </ol>
+                  )}
+                </section>
               )}
             </>
           )}
@@ -277,7 +394,10 @@ export default function PilotWorkspace({
               data={data}
               readonly={readonly}
               update={updateTask}
-              onAi={() => setView("documents")}
+              onAi={() => {
+                openSection("documents");
+                if (!document && !readonly) setDocumentForm({ title: "" });
+              }}
             />
           )}
           {view === "members" && (
@@ -287,14 +407,7 @@ export default function PilotWorkspace({
                 {data.members.map((person) => (
                   <li key={person.id}>
                     <span>
-                      {person.name} ·{" "}
-                      {
-                        {
-                          owner: "管理员",
-                          editor: "编辑者",
-                          viewer: "只读成员",
-                        }[person.role]
-                      }
+                      {person.name} · {roleNames[person.role]}
                     </span>
                     {owner && person.role !== "owner" && (
                       <button
@@ -326,6 +439,7 @@ export default function PilotWorkspace({
                     <label>
                       邀请邮箱
                       <input
+                        ref={inviteEmail}
                         name="email"
                         type="email"
                         required

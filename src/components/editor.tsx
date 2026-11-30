@@ -179,6 +179,8 @@ function EditorBody({
         "aria-label": "协作文档编辑器",
         role: "textbox",
         "aria-multiline": "true",
+        "aria-readonly": String(user.role === "viewer"),
+        ...(pilot && { "aria-describedby": "pilot-document-instructions" }),
       },
     },
     onSelectionUpdate: () => redraw((n) => n + 1),
@@ -259,6 +261,7 @@ function EditorBody({
       action: () => editor?.chain().focus().redo().run(),
     },
   ];
+  const emptyPilotDocument = pilot && editor?.isEmpty;
   return (
     <div className="document-view">
       <div className="section-toolbar">
@@ -279,7 +282,10 @@ function EditorBody({
           disabled={
             user.role === "viewer" ||
             !ready ||
-            (pilot && (revision === null || status !== "协作已连接"))
+            (pilot &&
+              (emptyPilotDocument ||
+                revision === null ||
+                status !== "协作已连接"))
           }
           onClick={() => ai()}
         >
@@ -320,17 +326,38 @@ function EditorBody({
       )}
       <div className="document-scroll">
         <div className="document-paper">
-          <div className="document-eyebrow">
-            PROJECT DOCUMENT <span>共享文档</span>
-          </div>
+          {!pilot && (
+            <div className="document-eyebrow">
+              PROJECT DOCUMENT <span>共享文档</span>
+            </div>
+          )}
           <h2>{title}</h2>
-          <div className="doc-byline">
-            团队共同维护 <span>·</span>{" "}
-            {pilot ? "支持同时编辑与断线重连" : "支持同时编辑与本地离线恢复"}
+          <div
+            className="doc-byline"
+            id={pilot ? "pilot-document-instructions" : undefined}
+          >
+            {pilot ? (
+              user.role === "viewer" ? (
+                "你可以阅读这份共享文档，在「任务」中查看已确认的行动项。"
+              ) : (
+                "和同事一起编辑。文档显示「已保存」后即可提取行动项，核对并确认后会同步到「任务」。"
+              )
+            ) : (
+              <>
+                团队共同维护 <span>·</span> 支持同时编辑与本地离线恢复
+              </>
+            )}
           </div>
           {!ready && <div className="doc-loading">正在同步最新版本…</div>}
-          <EditorContent editor={editor} />
-          <div className="document-end">— 留下清晰的下一步 —</div>
+          <div className="document-input">
+            {emptyPilotDocument && ready && user.role !== "viewer" && (
+              <p className="pilot-writing-hint" aria-hidden="true">
+                写下会议决定，例如「周五前整理试用反馈」。
+              </p>
+            )}
+            <EditorContent editor={editor} />
+          </div>
+          {!pilot && <div className="document-end">— 留下清晰的下一步 —</div>}
         </div>
       </div>
     </div>
