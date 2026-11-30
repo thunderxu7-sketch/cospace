@@ -54,6 +54,12 @@ docker compose --env-file .env.pilot -f deploy/compose.pilot.yaml exec app \
 
 Render 免费试用模板使用 MailerSend 的试用发件域名。选择 Sandbox，使用控制台分配的域名，将该域名下的纯邮箱地址填入 `COSPACE_EMAIL_FROM`，发送令牌填入 `COSPACE_EMAIL_API_KEY`。运行 `pilot:bootstrap` 的终端也须配置同一地址、令牌和 `COSPACE_EMAIL_API_URL=https://api.mailersend.com/v1/email`。审核前的两个收件人名额用于独立的管理员和成员测试邮箱，使用项目自己的发件域名完成 DNS 验证和账号审核后，再邀请其他团队成员。使用 Resend 已验证域名时，把服务和引导终端的地址都设置为 `https://api.resend.com/emails`。[MailerSend Sandbox 规则](https://www.mailersend.com/help/sandbox-mode-and-the-professional-trial)
 
+### 使用 Brevo Free 发邀请和登录邮件
+
+在 Brevo 的 Senders 页面添加项目发件邮箱。没有认证域名时，Brevo 会向该邮箱发送验证码。确认账户已获准发事务邮件后，在 Render 设置 `COSPACE_EMAIL_API_URL=https://api.brevo.com/v3/smtp/email`、`COSPACE_EMAIL_FROM`（已验证邮箱）和 `COSPACE_EMAIL_API_KEY`（Brevo API 密钥）。三个变量一起保存，并部署支持 Brevo 的版本。使用引导脚本时也要提供这组变量。
+
+免费版每天可发 300 封。未认证自有域名时，Brevo 可能用自己的事务邮件域名作为收件人看到的发件地址。公网验收应在独立收件箱分别打开邀请和登录邮件，确认两次进入同一个工作区。[免费额度](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan) · [发件地址验证](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email) · [发件域名替换规则](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders)
+
 ### 发件域名和试用期限
 
 2026-11-28 为试用版申请了 `cospace-pilot.ddnsfree.com`。MailerSend 已接受域名进入验证流程。两条 DKIM 记录和退信地址 `mta` 的 CNAME 均已在 Google Public DNS 与 Cloudflare DNS 查到。
