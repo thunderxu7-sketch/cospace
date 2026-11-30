@@ -4,7 +4,7 @@ services:
     runtime: docker
     plan: free
     region: singapore
-    branch: pilot-render-free
+    branch: main
     dockerfilePath: ./deploy/Dockerfile
     healthCheckPath: /api/ready
     autoDeployTrigger: 'off'
