@@ -12,3 +12,30 @@ The hosted workflow was exercised on November 28 and repeated on November 29, 20
 | Workspace isolation | The other workspace’s lists excluded the shared document and task. After revocation, a request for the same document returned HTTP 200 for the workspace owner and HTTP 404 for the former editor. |
 
 The [November 28 deployment notes](https://github.com/thunderxu7-sketch/cospace/blob/7514d4cd1e707bfd97f2522182519aa4ba29ee6a/docs/PILOT.md) record the first run. The [Playwright acceptance test](https://github.com/thunderxu7-sketch/cospace/blob/7514d4cd1e707bfd97f2522182519aa4ba29ee6a/tests/pilot/acceptance.spec.ts) shows how to reproduce the collaboration, confirmation, and access checks in a test environment.
+
+## November 30, 2026 · Database isolation
+
+The pilot connects to Neon PostgreSQL 16.16 as `cospace_runtime`. The migration owner uses a separate login. Both `documents` and `tasks` have forced row-level security (RLS). Each authenticated request sets its workspace inside the database transaction. PostgreSQL compares each row’s workspace with that setting on reads and writes.
+
+| Check on Neon | Observed result |
+| --- | --- |
+| Runtime identity | The login and effective role both reported `cospace_runtime`. It owns neither table, has no superuser or RLS bypass privilege, and PostgreSQL reported active RLS on both tables. |
+| Missing workspace filter | With a known document and task in each team, the same connection executed `SELECT workspace_id, count(*) FROM documents GROUP BY workspace_id` and the equivalent task query. In A, both returned only A. In B, both returned only B. |
+| Connection reuse | Each query returned zero rows before setting a workspace, after rollback, and after committing a subsequent scoped transaction. |
+| Cross-workspace writes | In each direction, inserting into the other team’s workspace failed with SQLSTATE `42501` for both tables. The acceptance transaction rolled back all fixture rows. |
+
+Render marked release `e399e27` live and its startup log reported `Workspace RLS active` with `databaseRole=cospace_runtime`. After deployment, both existing test accounts loaded their own workspace and “My tasks” page over HTTPS. The same saved document and task each returned HTTP 200 in their owning workspace and HTTP 404 in the other. The public readiness check returned HTTP 200.
+
+The database trusts the workspace supplied by the authenticated server. The SQL check covers a missing query predicate. The local two-account Playwright run also exercised collaborative editing, AI review, confirmation, task sync and membership revocation with a restricted application login and test email and model providers. [Isolation check](https://github.com/thunderxu7-sketch/cospace/blob/e399e278feefcbed650cc68573d82f8aeb6ad5c5/scripts/check-workspace-rls.ts) · [Migration and policies](https://github.com/thunderxu7-sketch/cospace/blob/e399e278feefcbed650cc68573d82f8aeb6ad5c5/server/migrations/003-workspace-rls.sql)
+
+### Query plan for “My tasks”
+
+`GET /api/tasks?assignee=me&limit=30` fetches 31 rows in descending creation-time and ID order. The extra row tells the client whether another page exists. On the same Neon instance and runtime login, a session-local task table contained 131,072 synthetic rows across 32 workspaces and 64 assignees. The selected pair had 64 matches. The table used the live task policy, forced RLS and the existing task indexes. Both runs returned the same 31 IDs in the same order.
+
+| EXPLAIN ANALYZE, first page | Existing indexes | Added (workspace_id, assignee, created_at DESC, id DESC) |
+| --- | --- | --- |
+| Plan | Combine the workspace and assignee indexes with a bitmap AND, fetch 64 matching rows, then use a top-N sort | Ordered composite index scan, stop at 31 rows |
+| Median execution time | 0.607 ms | 0.129 ms |
+| Local buffer hits at the root | 108 | 34 |
+
+Each figure is the median of five executions following one warm-up per configuration. The timings measure database execution on synthetic data. Both representative plans recorded zero local block reads. The benchmark used a temporary table and rolled back at the end. [Full median plans and five timings](evidence/2026-11-30-task-list-explain.json) · [Reproducible benchmark](https://github.com/thunderxu7-sketch/cospace/blob/e399e278feefcbed650cc68573d82f8aeb6ad5c5/scripts/bench-task-list.ts)
