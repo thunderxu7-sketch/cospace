@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import pg from "pg";
+import { randomBytes } from "node:crypto";
 
 const databaseUrl = process.env.COSPACE_PILOT_TEST_DATABASE_URL;
 const caddy = process.env.COSPACE_PILOT_TEST_CADDY;
@@ -135,6 +136,9 @@ async function ready(url) {
     .catch(() => false);
 }
 
+const admin = new pg.Client({ connectionString: databaseUrl });
+const role = "cospace_test_" + randomBytes(8).toString("hex");
+let createdRole = false;
 let application;
 let proxy;
 let proxyDirectory;
@@ -160,6 +164,18 @@ try {
     await once(proxy, "spawn");
   }
   await run(["--import", "tsx", "scripts/migrate.ts"]);
+  await admin.connect();
+  const password = randomBytes(24).toString("hex");
+  await admin.query(
+    `CREATE ROLE ${role} LOGIN NOINHERIT PASSWORD '${password}'`,
+  );
+  createdRole = true;
+  const grants = await readFile("deploy/grant-runtime.sql", "utf8");
+  await admin.query(grants.replaceAll(':"runtime_role"', role));
+  const runtimeUrl = new URL(databaseUrl);
+  runtimeUrl.username = role;
+  runtimeUrl.password = password;
+  env.DATABASE_URL = runtimeUrl.href;
   for (const name of ["Alpha", "Beta"]) {
     await run([
       "--import",
@@ -173,6 +189,7 @@ try {
       mailbox.set("alpha-owner", mailbox.get("owner@example.test"));
     }
   }
+  await run(["--import", "tsx", "scripts/check-workspace-rls.ts"]);
   await run(["node_modules/next/dist/bin/next", "build"]);
   application = node(["scripts/dev.mjs", "--production"]);
   const deadline = Date.now() + 30_000;
@@ -200,6 +217,10 @@ try {
   await stop(proxy);
   await stop(application);
   provider.close();
+  if (createdRole) {
+    await admin.query(`DROP OWNED BY ${role}; DROP ROLE ${role}`);
+  }
+  await admin.end();
   if (proxyDirectory)
     await rm(proxyDirectory, { recursive: true, force: true });
 }

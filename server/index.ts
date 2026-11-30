@@ -11,7 +11,14 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
-import { pool, sql, initDb } from "./db";
+import {
+  pool,
+  sql,
+  initDb,
+  beginWorkspace,
+  workspaceSql,
+  checkRuntimeRls,
+} from "./db";
 import { digest, taskPatch, validWindow, overlaps } from "./domain";
 import {
   collab,
@@ -66,8 +73,13 @@ const app = Fastify({
 });
 await app.register(cookie);
 await app.register(rateLimit, { max: 600, timeWindow: 60000 });
-if (pilot) await requireMigrations(pool);
-else await initDb();
+if (pilot) {
+  await requireMigrations(pool);
+  app.log.info(
+    { databaseRole: await checkRuntimeRls() },
+    "Workspace RLS active",
+  );
+} else await initDb();
 await sql(
   "UPDATE runs SET status='failed',error='服务已重启，请重新生成建议。' WHERE status='running' AND ((workspace_id<>$1)=$2)",
   [demoWorkspace, pilot],
@@ -223,12 +235,16 @@ app.get("/api/workspace", async (req) => {
         : sql(
             "SELECT * FROM (SELECT * FROM messages ORDER BY created_at DESC LIMIT 100) m ORDER BY created_at",
           ),
-      sql("SELECT * FROM tasks WHERE workspace_id=$1 ORDER BY created_at,id", [
-        workspaceId,
-      ]),
-      sql("SELECT id,title FROM documents WHERE workspace_id=$1 ORDER BY id", [
-        workspaceId,
-      ]),
+      workspaceSql(
+        req.workspaceId,
+        "SELECT * FROM tasks WHERE workspace_id=$1 ORDER BY created_at,id",
+        [workspaceId],
+      ),
+      workspaceSql(
+        req.workspaceId,
+        "SELECT id,title FROM documents WHERE workspace_id=$1 ORDER BY id",
+        [workspaceId],
+      ),
       sql(
         "SELECT COALESCE(max(id),0) AS id FROM events WHERE workspace_id=$1",
         [workspaceId],
@@ -298,7 +314,7 @@ app.post("/api/tasks", async (req) => {
   let task: Task;
   let change: Awaited<ReturnType<typeof recordEvent>>;
   try {
-    await c.query("BEGIN");
+    await beginWorkspace(c, req.workspaceId);
     await canStillWrite(c, req);
     await c.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
       req.workspaceId + user.id + b.clientId,
@@ -348,7 +364,7 @@ app.patch(
     let task: Task;
     let change: Awaited<ReturnType<typeof recordEvent>>;
     try {
-      await c.query("BEGIN");
+      await beginWorkspace(c, req.workspaceId);
       await canStillWrite(c, req);
       const {
         rows: [current],
@@ -406,7 +422,8 @@ app.post("/api/documents", async (req, reply) => {
   const { title } = z
     .strictObject({ title: z.string().trim().min(1).max(120) })
     .parse(req.body);
-  const [document] = await sql(
+  const [document] = await workspaceSql(
+    req.workspaceId,
     `INSERT INTO documents(id,title,workspace_id) SELECT $1,$2,$3
      WHERE EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id=$3 AND user_id=$4 AND role<>'viewer' AND revoked_at IS NULL)
      RETURNING id,title`,
@@ -423,7 +440,8 @@ app.patch("/api/documents/:id", async (req) => {
   const { title } = z
     .strictObject({ title: z.string().trim().min(1).max(120) })
     .parse(req.body);
-  const [document] = await sql(
+  const [document] = await workspaceSql(
+    req.workspaceId,
     `UPDATE documents SET title=$3 WHERE id=$1 AND workspace_id=$2
      AND EXISTS (SELECT 1 FROM workspace_members WHERE workspace_id=$2 AND user_id=$4 AND role<>'viewer' AND revoked_at IS NULL)
      RETURNING id,title`,
@@ -440,7 +458,8 @@ app.post("/api/collab/token", async (req) => {
     ? z.strictObject({ documentId: z.uuid() }).parse(req.body).documentId
     : null;
   if (documentId) {
-    const [document] = await sql(
+    const [document] = await workspaceSql(
+      req.workspaceId,
       "SELECT id FROM documents WHERE id=$1 AND workspace_id=$2",
       [documentId, req.workspaceId],
     );
@@ -598,7 +617,7 @@ async function applyRun(req: FastifyRequest): Promise<ApplyRunResponse> {
   let result: unknown;
   let changes: Awaited<ReturnType<typeof recordEvent>>[];
   try {
-    await c.query("BEGIN");
+    await beginWorkspace(c, req.workspaceId);
     await canStillWrite(c, req);
     const {
       rows: [run],
@@ -716,7 +735,7 @@ app.post("/api/runs/:id/undo", async (req: any) => {
   const id = z.string().uuid().parse(req.params.id);
   const c = await pool.connect();
   try {
-    await c.query("BEGIN");
+    await beginWorkspace(c, req.workspaceId);
     const {
       rows: [run],
     } = await c.query(

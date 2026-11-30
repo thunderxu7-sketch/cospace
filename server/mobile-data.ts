@@ -1,7 +1,8 @@
 import type { FastifyInstance } from "fastify";
 import { pilot } from "./config";
 import { z } from "zod";
-import { pool } from "./db";
+import { taskListQuery } from "./task-list-query";
+import { workspaceSql } from "./db";
 import { fail, member } from "./session";
 import type {
   MobileReviewSummary,
@@ -63,7 +64,8 @@ export function registerMobileDataRoutes(app: FastifyInstance) {
       { config: { mobileAuth: "required" } },
       async (req): Promise<Page<MobileReviewSummary>> => {
         const { limit, cursor } = pageQuery.parse(req.query);
-        const { rows } = await pool.query<MobileReviewSummary & CursorRow>(
+        const rows = await workspaceSql<MobileReviewSummary & CursorRow>(
+          req.workspaceId,
           `SELECT r.id,r.created_at AS "createdAt",d.title AS "documentTitle",
            CASE WHEN jsonb_typeof(r.proposal->'tasks')='array'
              THEN jsonb_array_length(r.proposal->'tasks') ELSE 0 END AS "taskCount",
@@ -83,9 +85,8 @@ export function registerMobileDataRoutes(app: FastifyInstance) {
     { config: { mobileAuth: "allowed" } },
     async (req): Promise<RunDetail> => {
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      const {
-        rows: [run],
-      } = await pool.query<RunDetail>(
+      const [run] = await workspaceSql<RunDetail>(
+        req.workspaceId,
         `SELECT r.id,r.mode,r.status,r.output,r.proposal,r.error,r.result,r.sources,r.created_at,
            d.title AS "documentTitle"
          FROM runs r LEFT JOIN documents d ON d.id=COALESCE(r.proposal->>'documentId',r.sources->0->>'id') AND d.workspace_id=r.workspace_id
@@ -103,12 +104,9 @@ export function registerMobileDataRoutes(app: FastifyInstance) {
       const { limit, cursor, assignee } = pageQuery
         .extend({ assignee: z.enum(["me", "all"]).default("all") })
         .parse(req.query);
-      const { rows } = await pool.query<Task & CursorRow>(
-        `SELECT t.*,to_char(t.created_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_time
-         FROM tasks t WHERE ($1::text IS NULL OR t.assignee=$1)
-           AND ($2::timestamptz IS NULL OR (t.created_at,t.id)<($2::timestamptz,$3::uuid))
-           AND t.workspace_id=$5
-         ORDER BY t.created_at DESC,t.id DESC LIMIT $4`,
+      const rows = await workspaceSql<Task & CursorRow>(
+        req.workspaceId,
+        taskListQuery,
         [
           assignee === "me" ? member(req).id : null,
           ...decodeCursor(cursor),
@@ -125,9 +123,8 @@ export function registerMobileDataRoutes(app: FastifyInstance) {
     { config: { mobileAuth: "allowed" } },
     async (req): Promise<Task> => {
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
-      const {
-        rows: [task],
-      } = await pool.query<Task>(
+      const [task] = await workspaceSql<Task>(
+        req.workspaceId,
         "SELECT * FROM tasks WHERE id=$1 AND workspace_id=$2",
         [id, req.workspaceId],
       );

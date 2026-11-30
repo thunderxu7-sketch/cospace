@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { pool, sql } from "./db";
+import { pool, sql, workspaceSql } from "./db";
 import { readDoc, readSavedDoc } from "./collab";
 import { aiTasks } from "./domain";
 import { pilot } from "./config";
@@ -123,7 +123,8 @@ export async function generate(
       : [];
   const tasks =
     params.mode === "schedule"
-      ? await sql(
+      ? await workspaceSql(
+          workspaceId,
           "SELECT * FROM tasks WHERE workspace_id=$1 AND status!='done' ORDER BY created_at LIMIT 30",
           [workspaceId],
         )

@@ -8,6 +8,47 @@ export const pool = new pg.Pool({
 });
 export const sql = async (query: string, args: unknown[] = []) =>
   (await pool.query(query, args)).rows;
+// The transaction owns the workspace setting, even when the pool reuses a connection.
+export async function beginWorkspace(
+  client: pg.PoolClient,
+  workspaceId: string,
+) {
+  await client.query("BEGIN");
+  await client.query("SELECT set_config('cospace.workspace_id', $1, true)", [
+    workspaceId,
+  ]);
+}
+
+export async function workspaceSql<
+  Row extends pg.QueryResultRow = pg.QueryResultRow,
+>(workspaceId: string, query: string, args: unknown[] = []): Promise<Row[]> {
+  const client = await pool.connect();
+  try {
+    await beginWorkspace(client, workspaceId);
+    const result = await client.query<Row>(query, args);
+    await client.query("COMMIT");
+    return result.rows;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export async function checkRuntimeRls() {
+  const [role] = await sql(`
+    SELECT current_user AS name,
+           bool_and(row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')) AS enforced
+    FROM pg_class WHERE oid IN ('public.documents'::regclass, 'public.tasks'::regclass)
+  `);
+  if (!role.enforced)
+    throw new Error(
+      "Pilot DATABASE_URL must use a non-owner login subject to workspace RLS.",
+    );
+  return role.name;
+}
+
 export const members = [
   { id: "lin", name: "林知夏", color: "#327660", role: "editor" },
   { id: "chen", name: "陈屿", color: "#8773bf", role: "editor" },
@@ -30,7 +71,8 @@ export async function initDb() {
       [m.id, m.role],
     );
   }
-  await sql(
+  await workspaceSql(
+    "demo",
     "INSERT INTO documents(id,title) VALUES('launch','CoSpace 1.0 发布方案'),('notes','团队随手记') ON CONFLICT DO NOTHING",
   );
   await sql("INSERT INTO sheets(id) VALUES('budget') ON CONFLICT DO NOTHING");
@@ -126,7 +168,8 @@ export async function initDb() {
     ],
   ];
   for (const [id, title, assignee, status, priority, start, end] of seedTasks)
-    await sql(
+    await workspaceSql(
+      "demo",
       "INSERT INTO tasks(id,title,assignee,status,priority,start_at,end_at,due_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING",
       [
         id,

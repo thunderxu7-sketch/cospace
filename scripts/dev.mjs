@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 const render = process.argv.includes("--render");
 const production = render || process.argv.includes("--production");
 if (render) {
@@ -8,12 +8,6 @@ if (render) {
       "The hosted pilot requires an HTTPS origin and DATABASE_URL.",
     );
   process.env.COSPACE_PUBLIC_HOST = `http://:${process.env.PORT || 10000}`;
-  const migration = spawnSync(
-    process.execPath,
-    ["--import", "tsx", "scripts/migrate.ts"],
-    { stdio: "inherit" },
-  );
-  if (migration.status !== 0) process.exit(migration.status || 1);
 }
 const children = [
   spawn(
