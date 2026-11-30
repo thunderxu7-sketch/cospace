@@ -97,6 +97,19 @@ it("preserves Resend recipients and idempotency", async () => {
   });
 });
 
+it("shows the recipient limit only for an unapproved MailerSend trial sender", () => {
+  configure("https://api.mailersend.com/v1/email");
+  expect(emailConfig().testRecipientsOnly).toBe(false);
+  vi.stubEnv("COSPACE_EMAIL_FROM", "pilot@test-example.mlsender.net");
+  vi.stubEnv("COSPACE_MAILERSEND_APPROVED", "");
+  expect(emailConfig().testRecipientsOnly).toBe(true);
+  vi.stubEnv("COSPACE_MAILERSEND_APPROVED", "true");
+  expect(emailConfig().testRecipientsOnly).toBe(false);
+  vi.stubEnv("COSPACE_MAILERSEND_APPROVED", "");
+  vi.stubEnv("COSPACE_EMAIL_API_URL", "https://api.brevo.com/v3/smtp/email");
+  expect(emailConfig().testRecipientsOnly).toBe(false);
+});
+
 it("allows provisioning without mail but rejects an incomplete sender configuration", () => {
   vi.stubEnv("COSPACE_EMAIL_FROM", "");
   vi.stubEnv("COSPACE_EMAIL_API_KEY", "");

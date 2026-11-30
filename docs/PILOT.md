@@ -60,6 +60,8 @@ Render 免费试用模板使用 MailerSend 的试用发件域名。选择 Sandbo
 
 免费版每天可发 300 封。未认证自有域名时，Brevo 可能用自己的事务邮件域名作为收件人看到的发件地址。公网验收应在独立收件箱分别打开邀请和登录邮件，确认两次进入同一个工作区。[免费额度](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan) · [发件地址验证](https://help.brevo.com/hc/en-us/articles/208836149-Create-a-new-sender-From-name-and-From-email) · [发件域名替换规则](https://help.brevo.com/hc/en-us/articles/14925263522578-Comply-with-Gmail-Yahoo-and-Microsoft-s-requirements-for-email-senders)
 
+登录页会在输入邮箱前说明邀请流程。使用 MailerSend 分配的试用发件域名时，页面也会提示测试收件限制。如果账号已通过审核、继续沿用试用域名，可在服务环境设置 `COSPACE_MAILERSEND_APPROVED=true` 去掉该提示。切换到其他发信服务时，页面自动显示常规邀请说明。
+
 ### 发件域名和试用期限
 
 2026-11-28 为试用版申请了 `cospace-pilot.ddnsfree.com`。MailerSend 已接受域名进入验证流程。两条 DKIM 记录和退信地址 `mta` 的 CNAME 均已在 Google Public DNS 与 Cloudflare DNS 查到。

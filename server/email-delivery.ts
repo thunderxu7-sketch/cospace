@@ -22,7 +22,12 @@ export function emailConfig() {
   const sender = namedSender
     ? { email: z.email().parse(from.trim()), name: "CoSpace" }
     : from;
-  return { apiKey, sender, endpoint };
+  const testRecipientsOnly =
+    endpoint.origin === "https://api.mailersend.com" &&
+    typeof sender !== "string" &&
+    /@(?:test|trial)-[a-z0-9-]+\.mlsender\.net$/i.test(sender.email) &&
+    process.env.COSPACE_MAILERSEND_APPROVED !== "true";
+  return { apiKey, sender, endpoint, testRecipientsOnly };
 }
 
 export function configuredEmail() {

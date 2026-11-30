@@ -91,7 +91,11 @@ export default function WorkspaceApp() {
   const { data: authConfig } = useQuery({
     queryKey: ["auth-config"],
     queryFn: () =>
-      api<{ mode: "demo" | "pilot"; emailEnabled: boolean }>("/auth/config"),
+      api<{
+        mode: "demo" | "pilot";
+        emailEnabled: boolean;
+        testRecipientsOnly: boolean;
+      }>("/auth/config"),
     enabled: !data || !!emailLink,
   });
   useEffect(() => {
@@ -205,7 +209,13 @@ export default function WorkspaceApp() {
   if (error instanceof ApiError && error.status === 401) {
     if (!authConfig) return <Loading />;
     if (authConfig.mode === "pilot") {
-      if (authConfig.emailEnabled) return <PilotAccess link={null} />;
+      if (authConfig.emailEnabled)
+        return (
+          <PilotAccess
+            link={null}
+            testRecipientsOnly={authConfig.testRecipientsOnly}
+          />
+        );
       return (
         <div className="login-shell">
           <section className="login-card">

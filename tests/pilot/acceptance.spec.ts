@@ -267,9 +267,25 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
     (await write(b.request, "/documents", { title: "只读成员创建" })).status(),
   ).toBe(403);
   await b.getByRole("button", { name: "退出登录" }).click();
-  await b.getByRole("textbox", { name: "邮箱" }).fill(member);
+  await expect(
+    b.getByText(/首次使用请先打开管理员发来的邀请邮件/),
+  ).toBeVisible();
+  const outsider = "uninvited@example.test";
+  await b.getByRole("textbox", { name: "邮箱" }).fill(outsider);
   await b.getByRole("button", { name: "发送登录链接" }).click();
-  await expect(b.getByRole("status")).toContainText("查收登录链接");
+  const status = b.getByRole("status");
+  await expect(status).toContainText("请求已处理");
+  const publicNotice = await status.innerText();
+  expect((await fetch(mailOrigin + "/test/mail/" + outsider)).status).toBe(404);
+  await b.getByRole("textbox", { name: "邮箱" }).fill(member);
+  const processed = b.waitForResponse(
+    (response) =>
+      response.url().endsWith("/api/auth/login-link") &&
+      response.request().method() === "POST",
+  );
+  await b.getByRole("button", { name: "发送登录链接" }).click();
+  expect((await processed).status()).toBe(200);
+  await expect(status).toHaveText(publicNotice);
   await b.goto(await mailLink(member));
   await b.getByRole("button", { name: "确认登录" }).click();
   await expect(
