@@ -7,24 +7,47 @@ export class ApiError extends Error {
     super(message);
   }
 }
+export function websocketUrl(path: string) {
+  const url = new URL(path, window.location.origin);
+  url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+  return url.href;
+}
+export async function readJsonBody(response: Response): Promise<any> {
+  const text = await response.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
 export async function api<T = any>(
   path: string,
-  options: RequestInit = {},
+  {
+    workspaceId,
+    headers,
+    ...options
+  }: RequestInit & {
+    workspaceId?: string;
+  } = {},
 ): Promise<T> {
+  const requestHeaders = new Headers(headers);
+  if (options.body && !requestHeaders.has("Content-Type"))
+    requestHeaders.set("Content-Type", "application/json");
+  if (workspaceId) requestHeaders.set("X-CoSpace-Workspace", workspaceId);
   const response = await fetch("/api" + path, {
     ...options,
-    headers: {
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...options.headers,
-    },
+    headers: requestHeaders,
   });
-  const result = await response.json();
+  const result = await readJsonBody(response);
   if (!response.ok)
     throw new ApiError(
-      result.error || "请求失败",
+      result?.error || `服务暂时不可用（${response.status}），请稍后重试`,
       response.status,
-      result.current,
+      result?.current,
     );
+  if (result === null)
+    throw new ApiError("服务返回了无法解析的响应，请重试", response.status);
   return result;
 }
 export async function* readStream(stream: ReadableStream<Uint8Array>) {
