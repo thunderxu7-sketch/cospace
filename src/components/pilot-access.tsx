@@ -49,7 +49,7 @@ export default function PilotAccess({
           body: JSON.stringify({ email: fields.get("email") }),
         });
         setNotice(
-          "请求已处理。登录邮件只发给已加入工作区的成员。收到后请在 15 分钟内打开链接。",
+          "请求已处理。登录邮件只发给已加入工作区的成员。请在 15 分钟内打开链接。收件箱里找不到时，可在垃圾邮件中搜索「登录 CoSpace」。",
         );
       }
     } catch (cause) {
@@ -72,7 +72,8 @@ export default function PilotAccess({
                 当前仅向测试邮箱发信，其他邮箱暂时收不到邀请或登录邮件。
               </strong>
             )}
-            首次使用请先打开管理员发来的邀请邮件，确认加入工作区。已加入的成员可在下方申请登录链接。
+            首次使用请先打开管理员发来的邀请邮件，确认加入工作区。找不到邀请时，可在垃圾邮件中搜索「加入
+            CoSpace 工作区」。
           </p>
         )}
         {!link && (
