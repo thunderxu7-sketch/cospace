@@ -50,3 +50,20 @@ On November 30, 2026, a workspace owner invited a third, independently authentic
 | 14:43:27 · **登录 CoSpace** (sign-in) | Requested a new sign-in link from the public page in a fresh browser session, then opened the second message and confirmed sign-in. | At 14:43:51 the same account returned to the same workspace as an editor. Its workspace list contained only that workspace. |
 
 The inbox supplied two distinct message IDs. Neon contained one redeemed invitation and one redeemed login link for the same user and workspace, with an active editor membership. First-time participants can now receive an administrator’s invitation beyond the original two sandbox recipients. The current free plan allows 300 sends per day. [Hosted release](https://github.com/thunderxu7-sketch/cospace/commit/0e783af116b6df19ecdf57fc7866decfafbcc47f) · [Brevo Free limits](https://help.brevo.com/hc/en-us/articles/208580669-FAQs-What-are-the-limits-of-the-Free-plan)
+
+## Third member collaboration and live task delivery
+
+On November 30, 2026, the owner and the editor from the third-inbox invitation opened the public pilot in separate Chromium sessions. The editor used a fresh email sign-in link. They worked in the same trial workspace with sample notes. Times below are Beijing time (UTC+8).
+
+| Step | What the two participants saw |
+| --- | --- |
+| Co-edit the notes | The owner wrote “管理员负责复核试用邀请的权限设置。” The editor saw it and added “第三位成员负责整理首次登录的问题清单。” The owner saw the addition. Reading the saved document back at 14:52:58 showed both contributions in revision 2. |
+| Extract action items | Groq (`openai/gpt-oss-20b`) proposed two tasks, one for each sentence, with a verbatim quote from the saved notes. The editor’s workspace still contained the same three task IDs. |
+| Review and assign | The owner selected the second proposal, changed its title from **整理首次登录问题清单** to **整理首登问题并附复现步骤** (“List first-login issues and include steps to reproduce”), and assigned it to **CoSpace 第三邮箱验收**, the invited editor. The first proposal stayed unselected. |
+| Receive the task | Before confirmation, the editor had the task list open and filtered to the revised title. It showed no matching row. After confirmation, the row appeared on that same page, with the editor selected as assignee. The editor’s “My tasks” API response also included its ID. |
+
+The owner’s browser sent the confirmation at **14:53:03.854**. The editor’s browser received the task event for that AI run at **14:53:04.411** (+557 ms). By **14:53:05.204** (+1.350 s), the browser check had verified the visible task row and its selected assignee. The editor never refreshed or navigated during this interval. These timings describe this single run.
+
+![The assigned task row on the third member’s open task page](evidence/2026-11-30-third-member-task.png)
+
+A read-only Neon query using the application role matched the source document and revision to the owner’s applied AI run. The confirmation receipt, stored task and editor’s task list agreed on the task ID. The database contained exactly one task and one task event for this run. The workspace task count rose from three to four.
