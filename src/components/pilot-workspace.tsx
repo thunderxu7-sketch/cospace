@@ -10,6 +10,7 @@ import {
   ListChecks,
   LogOut,
   Plus,
+  Sheet,
   Sparkles,
   UserPlus,
   Users,
@@ -21,9 +22,14 @@ import Tasks from "./tasks";
 import ThemeSwitcher from "./theme-switcher";
 
 const Editor = dynamic(() => import("./editor"), { ssr: false });
+const Budget = dynamic(() => import("./budget"), {
+  ssr: false,
+  loading: () => <p role="status">正在载入预算表…</p>,
+});
 const sections = [
   { id: "documents", label: "文档", Icon: FileText },
   { id: "tasks", label: "任务", Icon: ListChecks },
+  { id: "budget", label: "预算", Icon: Sheet },
   { id: "members", label: "成员", Icon: Users },
 ] as const;
 const roleNames = { owner: "管理员", editor: "编辑者", viewer: "只读成员" };
@@ -61,8 +67,10 @@ export default function PilotWorkspace({
   updateTask: (task: Task, patch: Partial<Task>) => Promise<void>;
 }) {
   const client = useQueryClient();
-  const [view, setView] =
-    useState<(typeof sections)[number]["id"]>("documents");
+  const [view, setView] = useState<(typeof sections)[number]["id"]>(() => {
+    const tab = new URLSearchParams(window.location.search).get("view");
+    return sections.find(({ id }) => id === tab)?.id ?? "documents";
+  });
   const inviteEmail = useRef<HTMLInputElement>(null);
   const [id, setId] = useState("");
   const [review, setReview] = useState<{
@@ -89,6 +97,10 @@ export default function PilotWorkspace({
 
   const refresh = () => client.invalidateQueries({ queryKey: ["workspace"] });
   function openSection(tab: typeof view) {
+    const url = new URL(window.location.href);
+    if (tab === "documents") url.searchParams.delete("view");
+    else url.searchParams.set("view", tab);
+    window.history.replaceState(window.history.state, "", url);
     setView(tab);
     setDocumentForm(null);
     setError("");
@@ -405,6 +417,13 @@ export default function PilotWorkspace({
               }}
             />
           )}
+          {view === "budget" && (
+            <Budget
+              key={workspaceId}
+              workspaceId={workspaceId}
+              readonly={readonly}
+            />
+          )}
           {view === "members" && (
             <section className="pilot-members">
               <h2>工作区成员</h2>
@@ -511,7 +530,7 @@ export default function PilotWorkspace({
           onClose={() => setReview(null)}
           onApplied={() => {
             void refresh();
-            setView("tasks");
+            openSection("tasks");
           }}
         />
       )}

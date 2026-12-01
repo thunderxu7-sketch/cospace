@@ -10,6 +10,8 @@ CoSpace 是一个可以实际运行的 AI 团队协作工作台。讨论、协�
 
 两位成员共同编辑一份会议纪要。AI 从原文提取两条行动项，管理员修订其中一条并指定负责人，另一位成员实时收到任务。公网试用版运行在 Render，数据保存在 Neon PostgreSQL。
 
+每个工作区有独立的预算表。管理员和编辑者点击「保存预算」后，成员可以刷新查看已保存的版本。只读成员可以查看和导出。[打开工作区预算](https://cospace-pilot.onrender.com/?view=budget)
+
 首次使用须先在管理员的邀请邮件中确认加入工作区。收件箱里找不到邀请时，可在垃圾邮件中搜索「加入 CoSpace 工作区」。公网已通过第三个独立邮箱的邀请和登录实收验收。访客可直接阅读英文案例和验收记录。[服务就绪状态](https://cospace-pilot.onrender.com/api/ready)
 
 ![CoSpace 文档与 AI 工作流](docs/screenshots/workspace.jpg)

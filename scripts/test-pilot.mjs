@@ -176,13 +176,18 @@ try {
   runtimeUrl.username = role;
   runtimeUrl.password = password;
   env.DATABASE_URL = runtimeUrl.href;
-  for (const name of ["Alpha", "Beta"]) {
+  for (const [name, mailboxAddress] of [
+    ["Alpha", "owner@example.test"],
+    ["Beta", "owner@example.test"],
+    ["Budget A", "budget-a@example.test"],
+    ["Budget B", "budget-b@example.test"],
+  ]) {
     await run([
       "--import",
       "tsx",
       "scripts/bootstrap-workspace.ts",
       name,
-      "owner@example.test",
+      mailboxAddress,
     ]);
     if (name === "Alpha") {
       // Keep the first link at a distinct test inbox address.

@@ -320,7 +320,7 @@ test("budget optimistic version check preserves newer snapshot", async ({
   } finally {
     if (!before.snapshot)
       await db.query(
-        "UPDATE sheets SET snapshot=null WHERE id='budget' AND version=$1",
+        "UPDATE sheets SET snapshot=null WHERE workspace_id='demo' AND id='budget' AND version=$1",
         [before.version + 1],
       );
   }

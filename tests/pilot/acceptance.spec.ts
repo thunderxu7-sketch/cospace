@@ -4,6 +4,7 @@ import {
   type Page,
   type APIRequestContext,
 } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 
 const origin = process.env.COSPACE_PILOT_TEST_ORIGIN!;
 const mailOrigin = process.env.COSPACE_PILOT_TEST_MAIL_ORIGIN!;
@@ -353,6 +354,16 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   await expect(
     a.getByRole("heading", { name: "Alpha", exact: true }),
   ).toBeVisible();
+  await b.getByRole("button", { name: "预算", exact: true }).click();
+  const saveBudget = b.waitForResponse(
+    (r) => r.url() === origin + "/api/budget" && r.request().method() === "PUT",
+  );
+  await b.getByRole("button", { name: "保存预算" }).click();
+  expect((await saveBudget).status()).toBe(200);
+  const editorBudget = await (
+    await b.request.get(origin + "/api/budget")
+  ).json();
+  expect(editorBudget.version).toBe(2);
   await b.getByRole("button", { name: "文档", exact: true }).click();
   await expect(b.getByText("已保存", { exact: true })).toBeVisible();
   await a.getByRole("button", { name: "成员", exact: true }).click();
@@ -362,6 +373,7 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
     b.getByRole("heading", { name: "登录 CoSpace", exact: true }),
   ).toBeVisible();
   expect((await b.request.get(origin + "/api/workspace")).status()).toBe(401);
+  expect((await b.request.get(origin + "/api/budget")).status()).toBe(401);
 
   await join(b, await invite(a, "viewer"), "陈试用");
   await expect(
@@ -371,6 +383,20 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   await expect(b.getByRole("button", { name: "新建文档" })).toHaveCount(0);
   expect(
     (await write(b.request, "/documents", { title: "只读成员创建" })).status(),
+  ).toBe(403);
+  await b.getByRole("button", { name: "预算", exact: true }).click();
+  await expect(b.getByRole("button", { name: "导出副本" })).toBeEnabled();
+  await expect(b.getByRole("button", { name: "保存预算" })).toBeDisabled();
+  expect(await (await b.request.get(origin + "/api/budget")).json()).toEqual(
+    editorBudget,
+  );
+  expect(
+    (
+      await b.request.put(origin + "/api/budget", {
+        headers: { origin, "X-CoSpace-Workspace": alpha.workspace.id },
+        data: editorBudget,
+      })
+    ).status(),
   ).toBe(403);
   await b.getByRole("button", { name: "退出登录" }).click();
   await expect(
@@ -400,4 +426,113 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
 
   await alphaOwner.close();
   await alphaEditor.close();
+});
+
+test("workspace budgets keep drafts through a theme change, persist and respect membership", async ({
+  browser,
+}) => {
+  const aContext = await browser.newContext({ ignoreHTTPSErrors: https });
+  const bContext = await browser.newContext({ ignoreHTTPSErrors: https });
+  try {
+    const a = await aContext.newPage();
+    const b = await bContext.newPage();
+    const aEmail = "budget-a@example.test";
+    const bEmail = "budget-b@example.test";
+    await join(a, await mailLink(aEmail), "A 试用");
+    await join(b, await mailLink(bEmail), "B 试用");
+    await expect(
+      a.getByRole("heading", { name: "Budget A", exact: true }),
+    ).toBeVisible();
+    await expect(
+      b.getByRole("heading", { name: "Budget B", exact: true }),
+    ).toBeVisible();
+    const aId = (await workspace(a)).workspace.id;
+    const bId = (await workspace(b)).workspace.id;
+    expect(aId).not.toBe(bId);
+    const url = origin + "/api/budget";
+    const headers = (id: string) => ({ origin, "X-CoSpace-Workspace": id });
+    const budget = async (page: Page) => {
+      const response = await page.request.get(url);
+      expect(response.ok()).toBe(true);
+      return response.json();
+    };
+    const value = (snapshot: any) =>
+      snapshot.sheets["budget-sheet"].cellData[7][5].v;
+    expect(await budget(a)).toEqual({ version: 1, snapshot: null });
+    expect(await budget(b)).toEqual({ version: 1, snapshot: null });
+    const nav = (page: Page) =>
+      page.getByRole("navigation", { name: "工作区导航" });
+    const save = a.getByRole("button", { name: "保存预算", exact: true });
+    await nav(a).getByRole("button", { name: "预算", exact: true }).click();
+    await expect(save).toBeEnabled();
+    const layout = a.locator('[data-u-comp="workbench-layout"]');
+    const address = layout.locator('[data-u-comp="defined-name"] input');
+    await address.fill("F8");
+    await address.press("Enter");
+    await a.keyboard.type("Alpha-budget");
+    await a.getByRole("button", { name: "切换到深夜主题" }).click();
+    await expect(layout).toHaveClass(/\buniver-dark\b/);
+    expect(await budget(a)).toEqual({ version: 1, snapshot: null });
+    const saving = a.waitForResponse(
+      (r) => r.url() === url && r.request().method() === "PUT",
+    );
+    await save.click();
+    const saved = await saving;
+    expect(saved.status()).toBe(200);
+    expect(await saved.request().headerValue("x-cospace-workspace")).toBe(aId);
+    await a.reload();
+    await expect(save).toBeEnabled();
+    await expect(layout).toHaveClass(/\buniver-dark\b/);
+    const downloading = a.waitForEvent("download");
+    await a.getByRole("button", { name: "导出副本" }).click();
+    const exported = JSON.parse(
+      await readFile((await (await downloading).path())!, "utf8"),
+    );
+    expect(value(exported)).toBe("Alpha-budget");
+    const aBudget = await budget(a);
+    expect(value(aBudget.snapshot)).toBe("Alpha-budget");
+    expect(await budget(b)).toEqual({ version: 1, snapshot: null });
+
+    const firstSave = (label: string) => {
+      const copy = structuredClone(aBudget.snapshot);
+      copy.sheets["budget-sheet"].cellData[7][5].v = label;
+      return b.request.put(url, {
+        headers: headers(bId),
+        data: { version: 1, snapshot: copy },
+      });
+    };
+    const attempts = await Promise.all([
+      firstSave("Beta-1"),
+      firstSave("Beta-2"),
+    ]);
+    expect(attempts.map((r) => r.status()).sort()).toEqual([200, 409]);
+    const bBudget = await budget(b);
+    expect(bBudget.version).toBe(2);
+    expect(value(bBudget.snapshot)).toBe(
+      attempts[0].ok() ? "Beta-1" : "Beta-2",
+    );
+    for (const [page, otherId] of [
+      [a, bId],
+      [b, aId],
+    ] as const) {
+      expect(
+        (await page.request.get(url, { headers: headers(otherId) })).status(),
+      ).toBe(409);
+      expect(
+        (
+          await page.request.put(url, {
+            headers: headers(otherId),
+            data: aBudget,
+          })
+        ).status(),
+      ).toBe(409);
+      expect(
+        (await write(page.request, `/workspaces/${otherId}/switch`)).status(),
+      ).toBe(404);
+    }
+    expect(await budget(a)).toEqual(aBudget);
+    expect(await budget(b)).toEqual(bBudget);
+  } finally {
+    await Promise.all([aContext.close(), bContext.close()]);
+  }
 });

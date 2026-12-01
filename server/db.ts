@@ -39,8 +39,8 @@ export async function workspaceSql<
 export async function checkRuntimeRls() {
   const [role] = await sql(`
     SELECT current_user AS name,
-           bool_and(row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')) AS enforced
-    FROM pg_class WHERE oid IN ('public.documents'::regclass, 'public.tasks'::regclass)
+           bool_and(relforcerowsecurity AND row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')) AS enforced
+    FROM pg_class WHERE oid IN ('public.documents'::regclass, 'public.tasks'::regclass, 'public.sheets'::regclass)
   `);
   if (!role.enforced)
     throw new Error(
@@ -75,7 +75,6 @@ export async function initDb() {
     "demo",
     "INSERT INTO documents(id,title) VALUES('launch','CoSpace 1.0 发布方案'),('notes','团队随手记') ON CONFLICT DO NOTHING",
   );
-  await sql("INSERT INTO sheets(id) VALUES('budget') ON CONFLICT DO NOTHING");
   const seedMessages = [
     [
       "11111111-1111-4111-8111-111111111111",

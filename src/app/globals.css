@@ -2178,6 +2178,7 @@ small {
 }
 .pilot-workspace .section-toolbar > div,
 .pilot-workspace .document-view,
+.pilot-workspace .budget-view,
 .pilot-workspace .tasks-view {
   min-width: 0;
 }
@@ -2468,7 +2469,7 @@ small {
     min-width: 0;
   }
   .pilot-sidebar nav {
-    grid-template-columns: repeat(3, minmax(0, 1fr));
+    grid-template-columns: repeat(4, minmax(0, 1fr));
   }
   .pilot-sidebar nav button {
     justify-content: center;

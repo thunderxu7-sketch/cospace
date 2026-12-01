@@ -5,6 +5,7 @@ const versions = [
   "001-demo-schema.sql",
   "002-workspaces.sql",
   "003-workspace-rls.sql",
+  "004-workspace-budgets.sql",
 ];
 
 export async function migrate(db: Pool) {

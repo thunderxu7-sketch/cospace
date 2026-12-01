@@ -22,7 +22,17 @@ try {
     );
     assert.equal(workspaces.length, 2, "Two pilot workspaces are required");
     const [a, b] = workspaces.map((w) => w.id as string);
-    const tables = ["documents", "tasks"] as const;
+    const tables = ["documents", "tasks", "sheets"] as const;
+    function insertFixture(table: (typeof tables)[number], workspace: string) {
+      const columns =
+        table === "sheets"
+          ? "(id,workspace_id) VALUES($1,$2)"
+          : "(id,workspace_id,title) VALUES($1,$2,'RLS acceptance fixture')";
+      return client.query(`INSERT INTO public.${table} ${columns}`, [
+        randomUUID(),
+        workspace,
+      ]);
+    }
     async function checkVisible(expected?: string) {
       for (const table of tables) {
         const { rows } = await client.query(
@@ -40,11 +50,7 @@ try {
       await client.query("SELECT set_config('cospace.workspace_id',$1,true)", [
         workspace,
       ]);
-      for (const table of tables)
-        await client.query(
-          `INSERT INTO public.${table} (id,title,workspace_id) VALUES($1,'RLS acceptance fixture',$2)`,
-          [randomUUID(), workspace],
-        );
+      for (const table of tables) await insertFixture(table, workspace);
     }
     for (const [own, other] of [
       [a, b],
@@ -56,13 +62,7 @@ try {
       await checkVisible(own);
       for (const table of tables) {
         await client.query("SAVEPOINT write_probe");
-        await assert.rejects(
-          client.query(
-            `INSERT INTO public.${table} (id,title,workspace_id) VALUES($1,'Rejected fixture',$2)`,
-            [randomUUID(), other],
-          ),
-          { code: "42501" },
-        );
+        await assert.rejects(insertFixture(table, other), { code: "42501" });
         await client.query("ROLLBACK TO SAVEPOINT write_probe");
         await client.query("RELEASE SAVEPOINT write_probe");
       }
@@ -73,7 +73,7 @@ try {
     await client.query("COMMIT");
     await checkVisible();
     console.log(
-      `RLS PASS: login=${role}; both tables scoped in both workspaces; unscoped reads empty before and after transaction reuse; cross-workspace writes rejected; fixtures rolled back.`,
+      `RLS PASS: login=${role}; documents, tasks and sheets scoped in both workspaces; unscoped reads empty before and after transaction reuse; cross-workspace writes rejected; fixtures rolled back.`,
     );
   } finally {
     await client.query("ROLLBACK");

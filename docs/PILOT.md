@@ -2,11 +2,13 @@
 
 试用流程从邮箱邀请进入工作区。编辑者可以创建文档并共同编辑，等文档显示「已保存」后提取行动项，在原文旁核对、修订和勾选，确认后从任务列表查看。只读成员可以查看文档和任务。管理员可以撤销待接受邀请和移除成员。
 
+「预算」按工作区保存到 PostgreSQL。管理员和编辑者可填写预算并手动保存，只读成员可查看和导出。若另一位成员先保存了同一版本，可以导出自己的编辑，再重新加载最新预算。
+
 ## 部署与首个工作区
 
 1. 准备独立的 PostgreSQL 数据库、HTTPS 域名、Ollama 模型服务和 Resend 已验证发件地址。试用版会把选中的文档快照发送给配置的模型服务。联调使用合成材料，使用团队材料前确认模型端点和数据留存方式。
 2. 按 [环境变量示例](../.env.example) 设置 `COSPACE_MODE=pilot`、`DATABASE_URL`、`APP_ORIGIN`、`COSPACE_EMAIL_FROM`、`COSPACE_EMAIL_API_KEY`、`OLLAMA_URL` 和 `OLLAMA_MODEL`。Web、API、协作服务在同一主机的回环地址监听。使用 [Caddy 模板](../deploy/Caddyfile.example) 把 HTTPS、API 和两条 WebSocket 路由接到同一域名。在 Caddy 的环境中把 `COSPACE_PUBLIC_HOST` 设为 `APP_ORIGIN` 的主机名。自定义服务端口时，将相同的 `COSPACE_WEB_PORT`、`COSPACE_API_PORT` 和 `COSPACE_COLLAB_PORT` 提供给 Caddy 与应用。
-3. 先运行 `npm ci` 和 `DATABASE_URL="$MIGRATION_DATABASE_URL" npm run db:migrate`，其中 `MIGRATION_DATABASE_URL` 为所有者连接。然后创建独立的应用登录角色，在 psql 中执行下列授权。用 `\password cospace_runtime` 交互设置密码。应用和引导脚本使用这个角色的 `DATABASE_URL`。应用启动会检查迁移版本及文档和任务表的 RLS 状态，迁移凭据只留在运维端。按单实例部署 Fastify 和协作服务。
+3. 先运行 `npm ci` 和 `DATABASE_URL="$MIGRATION_DATABASE_URL" npm run db:migrate`，其中 `MIGRATION_DATABASE_URL` 为所有者连接。然后创建独立的应用登录角色，在 psql 中执行下列授权。用 `\password cospace_runtime` 交互设置密码。应用和引导脚本使用这个角色的 `DATABASE_URL`。应用启动会检查迁移版本及文档、任务、预算表的 RLS 状态，迁移凭据只留在运维端。已有实例升级到迁移 004 后，向现有应用角色重新执行 `deploy/grant-runtime.sql`，再发布应用。按单实例部署 Fastify 和协作服务。
 
 ```sql
 CREATE ROLE cospace_runtime LOGIN NOINHERIT;

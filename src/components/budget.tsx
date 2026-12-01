@@ -1,69 +1,88 @@
 "use client";
 import { useEffect, useRef, useState } from "react";
-import { createUniver, LocaleType } from "@univerjs/presets";
+import {
+  createUniver,
+  LocaleType,
+  type ICellData,
+  type IWorkbookData,
+} from "@univerjs/presets";
 import { UniverSheetsCorePreset } from "@univerjs/preset-sheets-core";
 import zhCN from "@univerjs/preset-sheets-core/locales/zh-CN";
 import "@univerjs/preset-sheets-core/lib/index.css";
 import { Save, Download, RefreshCw, Sheet } from "lucide-react";
 import { api } from "@/lib/api";
-const initial = {
-  id: "budget",
-  name: "发布预算",
-  locale: LocaleType.ZH_CN,
-  sheetOrder: ["budget-sheet"],
-  styles: {
-    header: { bg: { rgb: "#EAF2ED" }, bl: 1 },
-    currency: { n: { pattern: "¥#,##0.00" } },
-  },
-  sheets: {
-    "budget-sheet": {
-      id: "budget-sheet",
-      name: "发布预算",
-      rowCount: 100,
-      columnCount: 15,
-      defaultColumnWidth: 115,
-      defaultRowHeight: 30,
-      columnData: { 0: { w: 220 } },
-      cellData: {
-        0: {
-          0: { v: "工作事项", s: "header" },
-          1: { v: "工时", s: "header" },
-          2: { v: "每小时成本", s: "header" },
-          3: { v: "小计", s: "header" },
-        },
-        1: {
-          0: { v: "交互与视觉设计" },
-          1: { v: 16 },
-          2: { v: 200, s: "currency" },
-          3: { f: "=B2*C2", s: "currency" },
-        },
-        2: {
-          0: { v: "协作与工作流开发" },
-          1: { v: 32 },
-          2: { v: 250, s: "currency" },
-          3: { f: "=B3*C3", s: "currency" },
-        },
-        3: {
-          0: { v: "验证与体验走查" },
-          1: { v: 12 },
-          2: { v: 180, s: "currency" },
-          3: { f: "=B4*C4", s: "currency" },
-        },
-        5: {
-          0: { v: "预算合计", s: "header" },
-          1: { f: "=SUM(B2:B4)" },
-          3: { f: "=SUM(D2:D4)", s: "currency" },
+type Spreadsheet = ReturnType<typeof createUniver>["univerAPI"];
+type Workbook = ReturnType<Spreadsheet["createWorkbook"]>;
+function initialBudget(team: boolean): Partial<IWorkbookData> {
+  const name = team ? "工作区预算" : "发布预算";
+  function estimate(row: number, item: string, hours: number, rate: number) {
+    const cells: Record<number, ICellData> = {
+      2: { s: "currency" },
+      3: { f: `=B${row}*C${row}`, s: "currency" },
+    };
+    if (!team) {
+      cells[0] = { v: item };
+      cells[1] = { v: hours };
+      cells[2].v = rate;
+    }
+    return cells;
+  }
+  return {
+    id: "budget",
+    name,
+    locale: LocaleType.ZH_CN,
+    sheetOrder: ["budget-sheet"],
+    styles: {
+      header: { bg: { rgb: "#EAF2ED" }, bl: 1 },
+      currency: { n: { pattern: "¥#,##0.00" } },
+    },
+    sheets: {
+      "budget-sheet": {
+        id: "budget-sheet",
+        name,
+        rowCount: 100,
+        columnCount: 15,
+        defaultColumnWidth: 115,
+        defaultRowHeight: 30,
+        columnData: { 0: { w: 220 } },
+        cellData: {
+          0: {
+            0: { v: "工作事项", s: "header" },
+            1: { v: "工时", s: "header" },
+            2: { v: "每小时成本", s: "header" },
+            3: { v: "小计", s: "header" },
+          },
+          1: estimate(2, "交互与视觉设计", 16, 200),
+          2: estimate(3, "协作与工作流开发", 32, 250),
+          3: estimate(4, "验证与体验走查", 12, 180),
+          5: {
+            0: { v: "预算合计", s: "header" },
+            1: { f: "=SUM(B2:B4)" },
+            3: { f: "=SUM(D2:D4)", s: "currency" },
+          },
         },
       },
     },
-  },
-};
-export default function Budget({ readonly }: { readonly: boolean }) {
+  };
+}
+async function finishCell(book: Workbook) {
+  if (
+    book.isCellEditing() &&
+    !(await book.endEditingAsync(true)) &&
+    book.isCellEditing()
+  )
+    throw new Error("请先完成当前单元格的编辑。");
+}
+export default function Budget({
+  readonly,
+  workspaceId,
+}: {
+  readonly: boolean;
+  workspaceId?: string;
+}) {
   const container = useRef<HTMLDivElement>(null);
-  const workbook = useRef<any>(null);
-  const formula = useRef<ReturnType<
-    ReturnType<typeof createUniver>["univerAPI"]["getFormula"]
-  > | null>(null);
+  const workbook = useRef<Workbook | null>(null);
+  const formula = useRef<ReturnType<Spreadsheet["getFormula"]> | null>(null);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
@@ -72,7 +91,17 @@ export default function Budget({ readonly }: { readonly: boolean }) {
   useEffect(() => {
     let stop = false;
     let dispose: (() => void) | undefined;
-    api("/budget")
+    const loading = new AbortController();
+    setVersion(0);
+    setError("");
+    setSaved("");
+    const showError = (cause: Error) => {
+      if (!stop) setError(cause.message);
+    };
+    api<{ snapshot: IWorkbookData | null; version: number }>("/budget", {
+      workspaceId,
+      signal: loading.signal,
+    })
       .then(async (data) => {
         if (stop || !container.current) return;
         const root = document.documentElement;
@@ -82,9 +111,20 @@ export default function Budget({ readonly }: { readonly: boolean }) {
           darkMode: root.dataset.theme === "dark",
           presets: [UniverSheetsCorePreset({ container: container.current })],
         });
+        dispose = () => univer.dispose();
+        const book = univerAPI.createWorkbook(
+          data.snapshot ?? initialBudget(!!workspaceId),
+        );
+        book.setEditable(!readonly);
+        workbook.current = book;
+        async function syncTheme() {
+          if ((root.dataset.theme === "dark") === univerAPI.isDarkMode())
+            return;
+          await finishCell(book);
+          if (!stop) univerAPI.toggleDarkMode(root.dataset.theme === "dark");
+        }
         const themeObserver = new MutationObserver(() => {
-          const dark = root.dataset.theme === "dark";
-          if (dark !== univerAPI.isDarkMode()) univerAPI.toggleDarkMode(dark);
+          void syncTheme().catch(showError);
         });
         themeObserver.observe(root, {
           attributes: true,
@@ -94,43 +134,54 @@ export default function Budget({ readonly }: { readonly: boolean }) {
           themeObserver.disconnect();
           univer.dispose();
         };
-        workbook.current = univerAPI.createWorkbook(data.snapshot || initial);
-        workbook.current.setEditable(!readonly);
         formula.current = univerAPI.getFormula();
         await formula.current.onCalculationResultApplied(15000);
         if (!stop) setVersion(data.version);
       })
-      .catch((e) => setError(e.message));
+      .catch(showError);
     return () => {
       stop = true;
+      loading.abort();
       dispose?.();
       workbook.current = null;
       formula.current = null;
     };
-  }, [readonly, reload]);
+  }, [readonly, reload, workspaceId]);
+  async function snapshot() {
+    const book = workbook.current;
+    if (!book) throw new Error("预算表正在载入。");
+    await finishCell(book);
+    await formula.current?.onCalculationResultApplied(15000);
+    if (book !== workbook.current) throw new Error("预算工作区已切换。");
+    return book.save();
+  }
   return (
     <section className="budget-view">
       <div className="section-toolbar">
         <div>
           <Sheet size={17} />
-          <strong>发布预算</strong>
+          <strong>{workspaceId ? "工作区预算" : "发布预算"}</strong>
           <span className="muted">公式与费用估算</span>
         </div>
         <div>
           <button
             className="text-button"
             disabled={!version}
-            onClick={() => {
-              const blob = new Blob(
-                [JSON.stringify(workbook.current.save(), null, 2)],
-                { type: "application/json" },
-              );
-              const url = URL.createObjectURL(blob);
-              const a = document.createElement("a");
-              a.href = url;
-              a.download = "CoSpace-预算副本.json";
-              a.click();
-              setTimeout(() => URL.revokeObjectURL(url), 1000);
+            onClick={async () => {
+              try {
+                const blob = new Blob(
+                  [JSON.stringify(await snapshot(), null, 2)],
+                  { type: "application/json" },
+                );
+                const url = URL.createObjectURL(blob);
+                const a = document.createElement("a");
+                a.href = url;
+                a.download = "CoSpace-预算副本.json";
+                a.click();
+                setTimeout(() => URL.revokeObjectURL(url), 1000);
+              } catch (cause) {
+                setError(cause instanceof Error ? cause.message : "导出失败");
+              }
             }}
           >
             <Download size={14} />
@@ -139,6 +190,7 @@ export default function Budget({ readonly }: { readonly: boolean }) {
           <button
             className="icon-button"
             aria-label="重新加载预算"
+            disabled={busy}
             onClick={() => {
               if (
                 window.confirm("重新加载将丢弃尚未保存的本地修改，是否继续？")
@@ -158,12 +210,12 @@ export default function Budget({ readonly }: { readonly: boolean }) {
               setBusy(true);
               setError("");
               try {
-                await formula.current?.onCalculationResultApplied(15000);
-                const result = await api("/budget", {
+                const result = await api<{ version: number }>("/budget", {
                   method: "PUT",
+                  workspaceId,
                   body: JSON.stringify({
                     version,
-                    snapshot: workbook.current.save(),
+                    snapshot: await snapshot(),
                   }),
                 });
                 setVersion(result.version);

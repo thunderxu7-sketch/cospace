@@ -480,29 +480,52 @@ app.post("/api/collab/token", async (req) => {
   await sql("DELETE FROM tickets WHERE expires_at<now()");
   return { token };
 });
-app.get("/api/budget", async () => {
-  if (pilot) fail("此功能暂未开放", 404);
-  return (
-    await sql("SELECT snapshot,version FROM sheets WHERE id='budget'")
-  )[0];
+app.get("/api/budget", async (req) => {
+  const [budget] = await workspaceSql(
+    req.workspaceId,
+    "SELECT snapshot,version FROM sheets WHERE workspace_id=$1 AND id='budget'",
+    [req.workspaceId],
+  );
+  return budget ?? { snapshot: null, version: 1 };
 });
-app.put("/api/budget", async (req: any) => {
-  if (pilot) fail("此功能暂未开放", 404);
+app.put("/api/budget", async (req) => {
   write(req);
+  if (pilot && !req.headers["x-cospace-workspace"])
+    fail("请指定正在编辑的预算工作区。");
   const b = z
     .object({
       version: z.number().int().positive(),
       snapshot: z.record(z.string(), z.unknown()),
     })
     .parse(req.body);
-  const [row] = await sql(
-    "UPDATE sheets SET snapshot=$1,version=version+1 WHERE id='budget' AND version=$2 RETURNING version",
-    [JSON.stringify(b.snapshot), b.version],
-  );
-  if (!row)
-    fail("预算表已由其他人保存。请导出本地副本，再重新加载最新版本。", 409);
-  await event("budget", {});
-  return row;
+  const db = await pool.connect();
+  try {
+    await beginWorkspace(db, req.workspaceId);
+    await canStillWrite(db, req);
+    // First saves use the same version check as updates, including concurrent first saves.
+    await db.query(
+      "INSERT INTO sheets(workspace_id,id) VALUES($1,'budget') ON CONFLICT DO NOTHING",
+      [req.workspaceId],
+    );
+    const {
+      rows: [saved],
+    } = await db.query(
+      `UPDATE sheets SET snapshot=$2, version=version+1
+       WHERE workspace_id=$1 AND id='budget' AND version=$3 RETURNING version`,
+      [req.workspaceId, JSON.stringify(b.snapshot), b.version],
+    );
+    if (!saved)
+      fail("预算表已由其他人保存。请导出本地副本，再重新加载最新版本。", 409);
+    const change = await recordEvent("budget", {}, db, req.workspaceId);
+    await db.query("COMMIT");
+    broadcast(change, req.workspaceId);
+    return saved;
+  } catch (error) {
+    await db.query("ROLLBACK");
+    throw error;
+  } finally {
+    db.release();
+  }
 });
 app.get("/api/runs", async (req) =>
   sql(
