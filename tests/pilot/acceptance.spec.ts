@@ -240,10 +240,43 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   ).toBeVisible();
   const desktop = b.viewportSize()!;
   await b.setViewportSize({ width: 360, height: 740 });
+  expect(await b.evaluate(() => document.documentElement.scrollWidth)).toBe(
+    360,
+  );
   const tableScroll = b.locator(".task-table-scroll");
   expect(
     await tableScroll.evaluate((el) => el.scrollWidth > el.clientWidth),
   ).toBe(true);
+  const statusField = b.getByLabel("任务状态 人工确认的上线任务");
+  const dueField = b.getByLabel("截止日期 人工确认的上线任务");
+  for (const field of [statusField, dueField]) {
+    const widths = await field.evaluate((el) => {
+      // Include the browser's dropdown arrow or date picker in the natural width.
+      const probe = el.cloneNode(true) as HTMLElement;
+      Object.assign(probe.style, {
+        position: "absolute",
+        visibility: "hidden",
+        width: "max-content",
+        maxWidth: "none",
+      });
+      el.after(probe);
+      const natural = probe.getBoundingClientRect().width;
+      probe.remove();
+      return { actual: el.getBoundingClientRect().width, natural };
+    });
+    expect(widths.actual).toBeGreaterThanOrEqual(widths.natural);
+  }
+  await statusField.selectOption("doing");
+  await expect
+    .poll(async () => (await workspace(b)).tasks[0].status)
+    .toBe("doing");
+  await b.reload();
+  await b.getByRole("button", { name: "任务", exact: true }).click();
+  await expect(statusField).toHaveValue("doing");
+  await dueField.fill("2030-12-18");
+  await expect
+    .poll(async () => (await workspace(b)).tasks[0].due_at)
+    .toContain("2030-12-18");
   const footer = (await b.locator(".table-footer").boundingBox())!;
   expect(footer.x).toBeGreaterThan(0);
   expect(footer.x + footer.width).toBeLessThan(360);

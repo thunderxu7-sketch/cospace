@@ -6,6 +6,7 @@ import {
   type Locator,
 } from "@playwright/test";
 import AxeBuilder from "@axe-core/playwright";
+import { readFile } from "node:fs/promises";
 import pg from "pg";
 const origin = "http://127.0.0.1:3027";
 const sessions = new Map<
@@ -264,6 +265,65 @@ test("budget renders a formula workbook and saves a real snapshot", async ({
   expect(sheet.cellData[1][3].f).toBe("=B2*C2");
   expect(sheet.cellData[5][3].f).toBe("=SUM(D2:D4)");
   expect(sheet.cellData[5][3].v).toBe(13360);
+});
+test("budget follows the saved theme and preserves unsaved cells when switching themes", async ({
+  context,
+}) => {
+  const page = await signIn(context);
+  const dark = page.getByRole("button", { name: "切换到深夜主题" });
+  await dark.click();
+  await page.reload();
+  await page.getByRole("button", { name: "预算", exact: true }).click();
+  const layout = page.locator(
+    '.univer-container [data-u-comp="workbench-layout"]',
+  );
+  await expect(layout).toHaveClass(/\buniver-dark\b/);
+  await expect(
+    page.locator('canvas[id^="univer-sheet-main-canvas"]'),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "保存预算" })).toBeEnabled();
+
+  const address = layout.locator('[data-u-comp="defined-name"] input');
+  await address.fill("F8");
+  await address.press("Enter");
+  const draft = "draft-" + Date.now();
+  await page.keyboard.type(draft);
+  await page.keyboard.press("Enter");
+  await page.getByRole("button", { name: "切换到暖纸主题" }).click();
+  await expect(layout).not.toHaveClass(/\buniver-dark\b/);
+  await dark.click();
+  await expect(layout).toHaveClass(/\buniver-dark\b/);
+
+  const exporting = page.waitForEvent("download");
+  await page.getByRole("button", { name: "导出副本" }).click();
+  const snapshot = JSON.parse(
+    await readFile(await (await exporting).path(), "utf8"),
+  );
+  expect(snapshot.sheets["budget-sheet"].cellData[7][5].v).toBe(draft);
+});
+test("the active AI button and task labels meet text contrast in all three themes", async ({
+  context,
+}) => {
+  const page = await signIn(context);
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.getByRole("button", { name: /^任务 \d+$/ }).click();
+  await expect(page.locator(".status-select.doing").first()).toBeVisible();
+  const toggle = page.getByRole("button", { name: "AI 工作流", exact: true });
+  await toggle.click();
+  await expect(
+    page.getByRole("button", { name: "关闭 AI 工作流" }),
+  ).toBeVisible();
+  for (const theme of ["冷灰", "暖纸", "深夜"]) {
+    await page.getByRole("button", { name: `切换到${theme}主题` }).click();
+    await toggle.hover();
+    const report = await new AxeBuilder({ page })
+      .include(".ai-toggle")
+      .include(".status-select")
+      .include(".priority")
+      .withRules(["color-contrast"])
+      .analyze();
+    expect(report.violations, theme).toEqual([]);
+  }
 });
 test("desktop chat and document controls pass WCAG A/AA automated checks", async ({
   context,

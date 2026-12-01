@@ -75,14 +75,27 @@ export default function Budget({ readonly }: { readonly: boolean }) {
     api("/budget")
       .then(async (data) => {
         if (stop || !container.current) return;
+        const root = document.documentElement;
         const { univer, univerAPI } = createUniver({
           locale: LocaleType.ZH_CN,
           locales: { [LocaleType.ZH_CN]: zhCN },
+          darkMode: root.dataset.theme === "dark",
           presets: [UniverSheetsCorePreset({ container: container.current })],
         });
+        const themeObserver = new MutationObserver(() => {
+          const dark = root.dataset.theme === "dark";
+          if (dark !== univerAPI.isDarkMode()) univerAPI.toggleDarkMode(dark);
+        });
+        themeObserver.observe(root, {
+          attributes: true,
+          attributeFilter: ["data-theme"],
+        });
+        dispose = () => {
+          themeObserver.disconnect();
+          univer.dispose();
+        };
         workbook.current = univerAPI.createWorkbook(data.snapshot || initial);
         workbook.current.setEditable(!readonly);
-        dispose = () => univer.dispose();
         formula.current = univerAPI.getFormula();
         await formula.current.onCalculationResultApplied(15000);
         if (!stop) setVersion(data.version);
