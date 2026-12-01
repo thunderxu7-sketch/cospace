@@ -32,6 +32,7 @@ import PilotAccess, {
   type EmailLink,
 } from "./pilot-access";
 import PilotWorkspace from "./pilot-workspace";
+import ThemeSwitcher from "./theme-switcher";
 const Editor = dynamic(() => import("./editor"), {
   ssr: false,
   loading: () => <Loading text="正在打开协作文档…" />,
@@ -72,8 +73,8 @@ export function Avatar({
     <span
       className={"avatar" + (small ? " small" : "")}
       style={{
-        background: color + "16",
-        color: `color-mix(in srgb, ${color} 72%, #18241d)`,
+        background: `color-mix(in srgb, ${color} 15%, transparent)`,
+        color: `color-mix(in srgb, ${color} 68%, var(--ink))`,
       }}
     >
       {name.slice(-2)}
@@ -332,18 +333,8 @@ export default function WorkspaceApp() {
           <Check size={16} />
           全部任务<span className="count">{data.tasks.length}</span>
         </button>
-        <div className="sidebar-note">
-          <span className="eyebrow">一个空间，持续向前</span>
-          <p>
-            让讨论有结果，
-            <br />
-            让每一步都有回应。
-          </p>
-          <div className="mini-lines">
-            <i />
-            <i />
-            <i />
-          </div>
+        <div className="sidebar-theme-row">
+          <ThemeSwitcher />
         </div>
         <div className="team-list">
           <div className="nav-label">
@@ -422,24 +413,17 @@ export default function WorkspaceApp() {
           </div>
         </header>
         <section className="project-header">
-          <div>
-            <div className="eyebrow">
-              TEAM WORKSPACE <span className="soft-label">进行中</span>
-            </div>
-            <h1>
-              好想法，一起落地<span className="title-dot">.</span>
-            </h1>
-            <p>
-              CoSpace 1.0 发布计划 <span>·</span> 从团队讨论，到清晰的下一步。
-            </p>
+          <div className="project-header-title">
+            <h1>CoSpace 1.0 发布 · 好想法，一起落地</h1>
+            <span className="soft-label">进行中</span>
           </div>
           <div className="project-progress">
-            <div>
-              <span>发布准备</span>
+            <span>
+              进度{" "}
               <strong>
                 {complete}/{data.tasks.length}
               </strong>
-            </div>
+            </span>
             <div className="progress-track">
               <i
                 style={{
@@ -447,7 +431,6 @@ export default function WorkspaceApp() {
                 }}
               />
             </div>
-            <small>任务已完成</small>
           </div>
         </section>
         <nav className="tabs" aria-label="项目视图">

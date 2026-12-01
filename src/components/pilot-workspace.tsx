@@ -18,6 +18,7 @@ import { api } from "@/lib/api";
 import type { DocContext, DocMeta, Task, Workspace } from "@/lib/types";
 import AiPanel from "./ai-panel";
 import Tasks from "./tasks";
+import ThemeSwitcher from "./theme-switcher";
 
 const Editor = dynamic(() => import("./editor"), { ssr: false });
 const sections = [
@@ -228,6 +229,9 @@ export default function PilotWorkspace({
             </button>
           ))}
         </nav>
+        <div className="sidebar-theme-row">
+          <ThemeSwitcher />
+        </div>
         <div className="pilot-user">
           <span className="pilot-identity">
             <strong>{data.user.name}</strong>

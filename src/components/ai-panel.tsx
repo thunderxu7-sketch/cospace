@@ -237,8 +237,8 @@ export default function AiPanel({
           <Sparkles size={18} />
         </span>
         <div>
-          <strong>一起，把事情推进</strong>
-          <small>CoSpace AI · {model}</small>
+          <strong>AI 助手</strong>
+          <small>{model}</small>
         </div>
         <button
           className="icon-button"

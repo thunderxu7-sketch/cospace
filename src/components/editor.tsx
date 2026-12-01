@@ -334,28 +334,14 @@ function EditorBody({
       )}
       <div className="document-scroll">
         <div className="document-paper">
-          {!pilot && (
-            <div className="document-eyebrow">
-              PROJECT DOCUMENT <span>共享文档</span>
+          <h2>{title}</h2>
+          {pilot && (
+            <div className="doc-byline" id="pilot-document-instructions">
+              {user.role === "viewer"
+                ? "你可以阅读这份共享文档，在「任务」中查看已确认的行动项。"
+                : "和同事一起编辑。文档显示「已保存」后即可提取行动项，核对并确认后会同步到「任务」。"}
             </div>
           )}
-          <h2>{title}</h2>
-          <div
-            className="doc-byline"
-            id={pilot ? "pilot-document-instructions" : undefined}
-          >
-            {pilot ? (
-              user.role === "viewer" ? (
-                "你可以阅读这份共享文档，在「任务」中查看已确认的行动项。"
-              ) : (
-                "和同事一起编辑。文档显示「已保存」后即可提取行动项，核对并确认后会同步到「任务」。"
-              )
-            ) : (
-              <>
-                团队共同维护 <span>·</span> 支持同时编辑与本地离线恢复
-              </>
-            )}
-          </div>
           {!ready && <div className="doc-loading">正在同步最新版本…</div>}
           <div className="document-input">
             {emptyPilotDocument && ready && user.role !== "viewer" && (
@@ -365,7 +351,6 @@ function EditorBody({
             )}
             <EditorContent editor={editor} />
           </div>
-          {!pilot && <div className="document-end">— 留下清晰的下一步 —</div>}
         </div>
       </div>
     </div>
