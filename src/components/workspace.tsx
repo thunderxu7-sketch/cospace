@@ -189,20 +189,41 @@ export default function WorkspaceApp() {
     };
   }, [data?.user.id, data?.mode, data?.workspace?.id, client]);
   async function updateTask(task: Task, patch: Partial<Task>) {
-    const optimistic = { ...task, ...patch };
+    const workspaceId = data?.mode === "pilot" ? data.workspace?.id : undefined;
+    const save = (version: number) =>
+      api<Task>("/tasks/" + task.id, {
+        method: "PATCH",
+        workspaceId,
+        body: JSON.stringify({ ...patch, version }),
+      });
     client.setQueryData<Workspace>(["workspace"], (old) =>
-      old
+      old && (!workspaceId || old.workspace?.id === workspaceId)
         ? {
             ...old,
-            tasks: old.tasks.map((t) => (t.id === task.id ? optimistic : t)),
+            tasks: old.tasks.map((t) =>
+              t.id === task.id ? { ...t, ...patch } : t,
+            ),
           }
         : old,
     );
     try {
-      await api("/tasks/" + task.id, {
-        method: "PATCH",
-        workspaceId: data?.mode === "pilot" ? data.workspace?.id : undefined,
-        body: JSON.stringify({ ...patch, version: task.version }),
+      await save(task.version).catch((error: unknown) => {
+        const current =
+          error instanceof ApiError && error.status === 409
+            ? (error.current as Task | undefined)
+            : undefined;
+        // The dialog may have opened while an unrelated status edit was saving.
+        if (
+          !current ||
+          current.id !== task.id ||
+          !("start_at" in patch && "end_at" in patch) ||
+          current.start_at !== task.start_at ||
+          current.end_at !== task.end_at ||
+          current.assignee !== task.assignee ||
+          (current.status === "done" && task.status !== "done")
+        )
+          throw error;
+        return save(current.version);
       });
     } catch (e) {
       setNotice(e instanceof Error ? e.message : "更新失败");

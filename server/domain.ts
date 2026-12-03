@@ -72,3 +72,67 @@ export const aiTasks = z.object({
     .min(1)
     .max(8),
 });
+
+export interface ScheduleTaskCandidate {
+  id: string;
+  title: string;
+  assignee: string | null;
+  version: number;
+  start_at: string | null;
+  end_at: string | null;
+}
+
+const scheduleItems = z
+  .array(
+    z.object({
+      id: z.string(),
+      start_at: z.iso.datetime({ offset: true }),
+      end_at: z.iso.datetime({ offset: true }),
+    }),
+  )
+  .min(1)
+  .max(30);
+
+export function validateScheduleProposal(
+  raw: unknown,
+  tasks: ScheduleTaskCandidate[],
+) {
+  const parsed = scheduleItems.safeParse(raw);
+  if (!parsed.success) throw new Error("排期输出格式不正确");
+  const byId = new Map(tasks.map((task) => [task.id, task]));
+  const proposed = new Set<string>();
+  const schedules = parsed.data.map((item) => {
+    const task = byId.get(item.id);
+    if (
+      !task ||
+      proposed.has(task.id) ||
+      !validWindow(item.start_at, item.end_at)
+    ) {
+      throw new Error("模型排期包含无效任务或时间");
+    }
+    proposed.add(task.id);
+    return {
+      id: task.id,
+      title: task.title,
+      version: task.version,
+      ...(task.assignee ? { assignee: task.assignee } : {}),
+      start_at: new Date(item.start_at).toISOString(),
+      end_at: new Date(item.end_at).toISOString(),
+    };
+  });
+  const windows = schedules.map((s) => ({
+    ...s,
+    assignee: s.assignee ?? null,
+  }));
+  const existing = tasks.filter((t) => !proposed.has(t.id));
+  if (
+    windows.some(
+      (slot, i) =>
+        windows.slice(i + 1).some((other) => overlaps(slot, other)) ||
+        existing.some((other) => overlaps(slot, other)),
+    )
+  ) {
+    throw new Error("模型排期存在同一成员的时间冲突，请重新生成。");
+  }
+  return schedules;
+}

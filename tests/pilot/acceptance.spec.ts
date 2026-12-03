@@ -88,6 +88,7 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
     expect(ready.headers()["x-content-type-options"]).toBe("nosniff");
   }
 
+  expect((await a.request.get(origin + "/api/metrics")).status()).toBe(401);
   const betaLink = await mailLink(owner);
   await join(a, await mailLink("alpha-owner"), "林试用");
   await expect(
@@ -201,6 +202,7 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   await expect(aEditor).toContainText("记录验收结果");
 
   await generate(a);
+  await expect(a.getByLabel("行动项截止日期 1")).toHaveValue("");
   expect((await workspace(a)).tasks).toHaveLength(0);
   await bEditor.fill(
     "陈试用负责更新上线方案。会议结束后记录验收结果。复核范围已更新。",
@@ -230,6 +232,23 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   await a.getByRole("button", { name: "确认应用" }).click();
   const confirmation = await confirm;
   expect(confirmation.ok()).toBe(true);
+  const metricsEndpoint = origin + "/api/metrics";
+  const alphaMetrics = await (await b.request.get(metricsEndpoint)).json();
+  expect(alphaMetrics.workspaceId).toBe(alpha.workspace.id);
+  expect(alphaMetrics.byMode.tasks).toMatchObject({
+    totalRuns: 2,
+    appliedRuns: 1,
+    totalRetries: 0,
+  });
+  expect(alphaMetrics.summary.totalPromptTokens).toBeGreaterThan(0);
+  expect(alphaMetrics.summary.totalCompletionTokens).toBeGreaterThan(0);
+  expect(alphaMetrics.summary.p50TtftMs).toEqual(expect.any(Number));
+  expect((await b.request.get(metricsEndpoint + "?days=91")).status()).toBe(
+    400,
+  );
+  const prom = await b.request.get(metricsEndpoint + "?format=prometheus");
+  expect(prom.headers()["content-type"]).toContain("text/plain");
+  expect(await prom.text()).toContain('cospace_ai_runs{mode="tasks"} 2');
   const receipt = await confirmation.json();
   expect(receipt.result.taskIds).toHaveLength(1);
   const run = new URL(confirmation.url()).pathname
@@ -309,6 +328,17 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
   ).toBeVisible();
   const beta = await workspace(a);
   expect(beta.workspace.id).not.toBe(alpha.workspace.id);
+  const betaMetrics = await (await a.request.get(metricsEndpoint)).json();
+  expect(betaMetrics.workspaceId).toBe(beta.workspace.id);
+  expect(betaMetrics.summary.totalRuns).toBe(0);
+  expect(
+    (
+      await b.request.get(metricsEndpoint, {
+        headers: { "x-cospace-workspace": beta.workspace.id },
+      })
+    ).status(),
+  ).toBe(409);
+
   await staleTab.getByRole("button", { name: "保存名称" }).click();
   await expect(
     staleTab.getByText("当前工作区已切换，请刷新页面后重试。", { exact: true }),

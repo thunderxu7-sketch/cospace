@@ -14,14 +14,16 @@
     "start": "node --env-file-if-exists=.env.local scripts/dev.mjs --production",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:db": "node --import tsx --test tests/integration/ai-migration.test.mjs",
     "test:e2e": "playwright test",
     "db:up": "docker compose up -d --wait db",
     "db:migrate": "node --env-file-if-exists=.env.local --import tsx scripts/migrate.ts",
     "pilot:bootstrap": "node --env-file-if-exists=.env.local --import tsx scripts/bootstrap-workspace.ts",
     "check": "npm run typecheck && npm test && npm run build",
     "test:ai": "node scripts/smoke-ai.mjs && node scripts/smoke-ai-actions.mjs",
-    "format": "prettier --write src server tests scripts *.ts *.json",
-    "format:check": "prettier --check src server tests scripts *.ts *.json",
+    "eval:ai": "node --env-file-if-exists=.env.local --import tsx evals/run.ts",
+    "format": "prettier --write src server tests scripts evals *.ts *.json",
+    "format:check": "prettier --check src server tests scripts evals *.ts *.json",
     "test:pilot": "node scripts/test-pilot.mjs"
   },
   "dependencies": {

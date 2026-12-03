@@ -68,7 +68,7 @@ const provider = createServer(async (req, res) => {
               title: literalEvidence,
               evidence: literalEvidence,
               assignee: null,
-              due_at: null,
+              due_at: "2023-10-06",
             },
             {
               title: "记录验收结果",
@@ -80,6 +80,8 @@ const provider = createServer(async (req, res) => {
         }),
       },
       done: true,
+      prompt_eval_count: 80,
+      eval_count: 30,
     }) + "\n",
   );
 });

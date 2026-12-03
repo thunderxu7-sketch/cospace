@@ -1,3 +1,4 @@
+import type { Task } from "../../src/lib/types";
 import {
   test,
   expect,
@@ -205,6 +206,17 @@ test("task creation, keyboard edit and calendar scheduling share persisted data"
     await page
       .getByRole("textbox", { name: "结束时间", exact: true })
       .fill("2026-11-18T10:00");
+    // A disjoint edit while the scheduling dialog is open must survive the save.
+    const latest = await (await context.request.get("/api/workspace")).json();
+    const openTask = latest.tasks.find((t: Task) => t.title === title);
+    const reprioritized = await context.request.patch(
+      "/api/tasks/" + openTask.id,
+      {
+        headers: { origin },
+        data: { version: openTask.version, priority: "high" },
+      },
+    );
+    expect(reprioritized.ok()).toBe(true);
     await page.getByRole("button", { name: "保存排期", exact: true }).click();
     await expect(page.getByRole("dialog")).toBeHidden();
     const workspace = await (
@@ -213,8 +225,27 @@ test("task creation, keyboard edit and calendar scheduling share persisted data"
     const t = workspace.tasks.find((t: any) => t.title === title);
     taskId = t.id;
     expect(t.status).toBe("doing");
+    expect(t.priority).toBe("high");
     expect(t.start_at).toBe("2026-11-18T01:00:00.000Z");
     const event = page.locator(".fc-timegrid-event").filter({ hasText: title });
+    await event.click();
+    const concurrentEnd = "2026-11-18T01:45:00.000Z";
+    const rescheduled = await context.request.patch("/api/tasks/" + taskId, {
+      headers: { origin },
+      data: { version: t.version, end_at: concurrentEnd },
+    });
+    expect(rescheduled.ok()).toBe(true);
+    await page.getByRole("button", { name: "保存排期", exact: true }).click();
+    await expect(page.getByRole("dialog").getByRole("alert")).toHaveText(
+      /任务已由其他人修改/,
+    );
+    const afterConflict = await (
+      await context.request.get("/api/workspace")
+    ).json();
+    expect(
+      afterConflict.tasks.find((task: Task) => task.id === taskId).end_at,
+    ).toBe(concurrentEnd);
+    await page.getByRole("button", { name: "关闭安排任务" }).click();
     const box = await event.boundingBox();
     const slot = await page
       .locator(".fc-timegrid-slots tr")

@@ -40,6 +40,7 @@ import {
 import { registerEmailAuth } from "./email-auth";
 import { requireMigrations } from "./migrate";
 import { aiInfo, generate } from "./ai";
+import { readMetrics, toPrometheusMetrics } from "./ai-telemetry";
 import { actionItemRun, registerMobileDataRoutes } from "./mobile-data";
 import {
   fail,
@@ -533,6 +534,27 @@ app.get("/api/runs", async (req) =>
     [member(req).id, req.workspaceId],
   ),
 );
+app.get("/api/metrics", async (req, reply) => {
+  member(req);
+  const query = z
+    .object({
+      days: z.coerce.number().int().min(1).max(90).default(7),
+      format: z.enum(["json", "prometheus"]).default("json"),
+    })
+    .parse(req.query);
+  const metrics = await readMetrics(pool, req.workspaceId, query.days);
+  if (query.format === "prometheus") {
+    return reply
+      .header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+      .send(toPrometheusMetrics(metrics));
+  }
+  return {
+    workspaceId: req.workspaceId,
+    windowDays: query.days,
+    ai: aiInfo,
+    ...metrics,
+  };
+});
 app.post(
   "/api/ai/generate",
   { config: { rateLimit: { max: 12, timeWindow: "1 minute" } } },
