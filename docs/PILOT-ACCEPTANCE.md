@@ -83,3 +83,20 @@ All four requests passed independent HMAC verification. Reusing a signature afte
 Workspace B's owner received HTTP 404 when attempting to confirm A's proposal. B's receiver received zero requests for A. As a positive control, B then confirmed its own proposal and its receiver acknowledged that separate event with HTTP 204.
 
 The run produced event `9b5edefa-9163-408d-99ac-c84792eddb54` for task `de8a26ba-4c4f-4d96-b044-9757b798d272`. The three successive sender process IDs were `66752`, `66757`, and `66786`. The [integration test](../tests/integration/task-webhook.test.mjs) reproduces the experiment with `COSPACE_PILOT_TEST_DATABASE_URL` set to an empty disposable PostgreSQL database and `npm run test:webhook`.
+
+## December 6, 2026 · Public webhook delivery across a Render restart
+
+Two synthetic workspaces had separate owners, sessions, HTTPS receiver paths and HMAC keys. Each started with a saved document and a pending test proposal. Confirmation went through the public pilot API. Neon applied migrations 005 and 006 before Render deployed commit `761efef`. The application's non-owner login had active outbox RLS and the required read/write grants. Times below are Beijing time (UTC+8).
+
+| Workspace A delivery | Receiver observation | Rows inserted |
+| --- | --- | ---: |
+| 1 · 18:40:19.594 | Valid signature. Returned 503. | 0 |
+| 2 · 18:40:22.567 | Valid signature. Returned 503 with a 150-second retry interval. Neon showed two attempts and a pending event. | 0 |
+| 3 · 18:42:54.155 | After the Render restart, verified the same event and committed it. The receiver withheld its reply past the sender's five-second timeout. | 1 |
+| 4 · 18:43:07.052 | Verified the same event again. Its unique key already existed. Returned 204. | 0 |
+
+Render reported a successful restart between attempts 2 and 3. Its logs showed instance `qnj29` before the restart and `cw77k` starting at 18:40:57. The four accepted signatures covered identical body bytes and event ID `03b8f369-a343-4707-b26b-9acbeedb415e`. Resending the signed request with a single extra byte returned 401. Two simultaneous confirmations returned the same receipt. Neon held one confirmed A task and one delivered outbox row.
+
+B's owner received 404 for A's confirmation. A runtime-role read in B without a workspace predicate returned zero outbox rows before B confirmed its own task. B's receiver received zero A requests and returned 204 for its own signed control event.
+
+[Request timestamps and database results](evidence/2026-12-06-hosted-webhook.json) · [Release deployment](https://dashboard.render.com/web/srv-dc40d961egvs73evm440/deploys/dep-dcajlh7lk1mc73ah427g) · [Release CI](https://github.com/thunderxu7-sketch/cospace/actions/runs/47639083239)

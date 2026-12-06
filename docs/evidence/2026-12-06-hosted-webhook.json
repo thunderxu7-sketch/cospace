@@ -1,0 +1,113 @@
+{
+  "environment": "Public Render pilot, Neon PostgreSQL 16.16, independent HTTPS receiver with SQLite uniqueness on (destination,event_id)",
+  "release": "761efefdb3972af222912fae2ea0e253d8d14504",
+  "migratedAtUtc": "2026-12-06T10:34:04.616Z",
+  "migrations": [
+    "005-ai-telemetry.sql",
+    "006-task-webhooks.sql"
+  ],
+  "runtimeRole": "cospace_runtime",
+  "deployment": "dep-dcajlh7lk1mc73ah427g",
+  "testConfigurationDeployment": "dep-dcajmn8u01pc73ddp0p0",
+  "instanceBeforeRestart": "qnj29",
+  "instanceAfterRestart": "cw77k",
+  "secondFailureRetryAfterSeconds": 150,
+  "scheduledRetryUtc": "2026-12-06T10:42:54.016Z",
+  "acceptanceCompletedUtc": "2026-12-06T10:43:28.241Z",
+  "workspaceACrossConfirmationByB": 404,
+  "concurrentConfirmationsReturnedSameReceipt": true,
+  "receipts": [
+    {
+      "destination": "A",
+      "eventId": "03b8f369-a343-4707-b26b-9acbeedb415e",
+      "taskId": "eae1461a-3da3-4343-8b0f-d3c67bae52cd"
+    },
+    {
+      "destination": "B",
+      "eventId": "b7deab30-2060-4400-9fdb-c3e37c40fbe8",
+      "taskId": "fab45e66-2cb8-4ad4-a05c-b5fe935ddd14"
+    }
+  ],
+  "requests": [
+    {
+      "atUtc": "2026-12-06T10:40:19.594Z",
+      "destination": "A",
+      "eventId": "03b8f369-a343-4707-b26b-9acbeedb415e",
+      "bodySha256": "3411844d29cd2ae11814c7b1372f51eed9c3a7dfe2e9c711da65a69f49aeb2b4",
+      "signatureValid": true,
+      "workspaceAndRunMatched": true,
+      "outcome": "503",
+      "rowsInserted": 0
+    },
+    {
+      "atUtc": "2026-12-06T10:40:22.567Z",
+      "destination": "A",
+      "eventId": "03b8f369-a343-4707-b26b-9acbeedb415e",
+      "bodySha256": "3411844d29cd2ae11814c7b1372f51eed9c3a7dfe2e9c711da65a69f49aeb2b4",
+      "signatureValid": true,
+      "workspaceAndRunMatched": true,
+      "outcome": "503",
+      "rowsInserted": 0
+    },
+    {
+      "atUtc": "2026-12-06T10:42:54.155Z",
+      "destination": "A",
+      "eventId": "03b8f369-a343-4707-b26b-9acbeedb415e",
+      "bodySha256": "3411844d29cd2ae11814c7b1372f51eed9c3a7dfe2e9c711da65a69f49aeb2b4",
+      "signatureValid": true,
+      "workspaceAndRunMatched": true,
+      "outcome": "committed-ack-withheld",
+      "rowsInserted": 1
+    },
+    {
+      "atUtc": "2026-12-06T10:43:07.052Z",
+      "destination": "A",
+      "eventId": "03b8f369-a343-4707-b26b-9acbeedb415e",
+      "bodySha256": "3411844d29cd2ae11814c7b1372f51eed9c3a7dfe2e9c711da65a69f49aeb2b4",
+      "signatureValid": true,
+      "workspaceAndRunMatched": true,
+      "outcome": "204",
+      "rowsInserted": 0
+    },
+    {
+      "atUtc": "2026-12-06T10:43:22.717Z",
+      "destination": "B",
+      "eventId": "b7deab30-2060-4400-9fdb-c3e37c40fbe8",
+      "bodySha256": "0c21b851054bf2931b269d4c138dfece4b4e2e023baa26e2c499b62c6b27d02b",
+      "signatureValid": true,
+      "workspaceAndRunMatched": true,
+      "outcome": "204",
+      "rowsInserted": 1
+    },
+    {
+      "atUtc": "2026-12-06T10:43:27.995Z",
+      "destination": "A",
+      "eventId": "03b8f369-a343-4707-b26b-9acbeedb415e",
+      "bodySha256": "d10a4a7c17a69a24120cc2db37dfd9b1723b9f40cb6c772ebdbe18409cebe749",
+      "signatureValid": false,
+      "workspaceAndRunMatched": true,
+      "outcome": "rejected",
+      "rowsInserted": 0
+    }
+  ],
+  "neon": [
+    {
+      "workspace": "A",
+      "visibleOutboxRows": 1,
+      "confirmedTaskCount": 1,
+      "deliveryAttempts": 4,
+      "lastHttpStatus": 204,
+      "deliveredAtUtc": "2026-12-06T10:43:08.506Z"
+    },
+    {
+      "workspace": "B",
+      "visibleOutboxRows": 1,
+      "confirmedTaskCount": 1,
+      "deliveryAttempts": 1,
+      "lastHttpStatus": 204,
+      "deliveredAtUtc": "2026-12-06T10:43:23.962Z"
+    }
+  ],
+  "aRequestsAtB": 0,
+  "tamperedRequestStatus": 401
+}
