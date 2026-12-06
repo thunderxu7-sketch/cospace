@@ -7,6 +7,7 @@ const versions = [
   "003-workspace-rls.sql",
   "004-workspace-budgets.sql",
   "005-ai-telemetry.sql",
+  "006-task-webhooks.sql",
 ];
 
 export async function migrate(db: Pool) {

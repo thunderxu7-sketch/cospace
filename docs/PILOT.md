@@ -102,3 +102,17 @@ Render 上的 Groq 集成使用 `openai/gpt-oss-20b`，从纪要提取了「整�
 切换到另一工作区后，其列表中只有该工作区自己的文档和任务。验收结束后撤回了本轮新增的临时编辑者权限，重新读取账号可用工作区时，原先的权限边界已恢复。
 
 2026-11-29 在同一公网环境复验。两个测试邮箱各收到并兑换了一封新登录邮件，受邀账号也收到邀请并成功加入。两端共同编辑后，Groq 提出两条行动项。人工修订并确认其中一条后，另一端收到任务更新，重复确认返回原回执。直接从 Neon 核对了文档第 2 版、任务负责人、工作区和确认回执。撤回临时成员权限后，两个账号读取同一份文档分别得到 HTTP 200 和 404。当天公网 DNS 可查到两条 DKIM 和退信地址记录，SPF 仍待添加。
+
+## 任务确认 webhook
+
+发布前用数据库所有者执行 `npm run db:migrate`，再按本页部署步骤执行 `deploy/grant-runtime.sql`。在服务端的秘密配置中设置 `COSPACE_TASK_WEBHOOKS`，重启 API 后生效。它是 JSON 数组，每个订阅的工作区一项。将下例的工作区 ID、HTTPS 地址和占位符替换成实际值，每个接收端独立生成至少 32 字符的随机密钥。配置为空时不开启投递。
+
+```json
+[{"workspaceId":"<workspace-id>","url":"https://receiver.example/events","secret":"<workspace-signing-secret>"}]
+```
+
+每个被人工确认的任务产生一条 `task.confirmed`。POST 的 JSON 包含事件 `id`、`workspaceId`、`runId`，以及确认后的 `task`（`id`、`title`、`assignee`、`due_at`）。订阅从启用后的确认开始。待投事件绑定原接收地址，更换地址前应先排空队列。恢复原地址后，该地址的积压事件可继续投递。
+
+接收端读取原始请求体和 Unix 秒级时间戳 `X-CoSpace-Timestamp`，用该工作区密钥计算 `HMAC-SHA256(timestamp + "." + 原始请求体)`。将结果编码为小写十六进制，加上 `v1=` 前缀，与 `X-CoSpace-Signature` 做恒定时间比较。验签时检查时间戳（验收使用 5 分钟窗口）和事件的工作区。把事件 ID 的唯一约束和业务写入放进同一事务，提交后返回 2xx。再次收到已处理的事件也应返回 2xx。
+
+任务确认事务提交后会唤醒本进程的发送器。队列空闲时每 10 分钟复查一次，以接手其他实例留下的事件。每次 HTTP 请求最多等待 5 秒，失败后从 2 秒起指数退避。HTTP 429 和 503 可以通过 `Retry-After` 延后重试，等待上限为 1 小时。发送进程意外退出后，其持有的事件在 15 秒租约到期后可由新进程接手。每次重试沿用事件 ID 和原始请求体，并重新签名。[双工作区故障验收](PILOT-ACCEPTANCE.md#december-6-2026--signed-task-confirmation-webhooks)

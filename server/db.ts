@@ -40,7 +40,7 @@ export async function checkRuntimeRls() {
   const [role] = await sql(`
     SELECT current_user AS name,
            bool_and(relforcerowsecurity AND row_security_active(oid) AND NOT pg_has_role(relowner, 'MEMBER')) AS enforced
-    FROM pg_class WHERE oid IN ('public.documents'::regclass, 'public.tasks'::regclass, 'public.sheets'::regclass)
+    FROM pg_class WHERE oid IN ('public.documents'::regclass, 'public.tasks'::regclass, 'public.sheets'::regclass, 'public.task_webhook_outbox'::regclass)
   `);
   if (!role.enforced)
     throw new Error(

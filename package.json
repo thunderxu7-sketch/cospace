@@ -24,7 +24,8 @@
     "eval:ai": "node --env-file-if-exists=.env.local --import tsx evals/run.ts",
     "format": "prettier --write src server tests scripts evals *.ts *.json",
     "format:check": "prettier --check src server tests scripts evals *.ts *.json",
-    "test:pilot": "node scripts/test-pilot.mjs"
+    "test:pilot": "node scripts/test-pilot.mjs",
+    "test:webhook": "node --import tsx --test tests/integration/task-webhook.test.mjs"
   },
   "dependencies": {
     "@fastify/cookie": "^11.0.2",

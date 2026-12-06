@@ -67,3 +67,19 @@ The owner’s browser sent the confirmation at **14:53:03.854**. The editor’s 
 ![The assigned task row on the third member’s open task page](evidence/2026-11-30-third-member-task.png)
 
 A read-only Neon query using the application role matched the source document and revision to the owner’s applied AI run. The confirmation receipt, stored task and editor’s task list agreed on the task ID. The database contained exactly one task and one task event for this run. The workspace task count rose from three to four.
+
+## December 6, 2026 · Signed task confirmation webhooks
+
+This run used the pilot API on loopback, a disposable PostgreSQL 16 database, two workspace owners with separate sessions, and two HTTP receiver paths with different signing keys. The API connected as a non-owner runtime role with forced row-level security. Each workspace started with a saved document and a seeded AI proposal. The test submitted the human edits through the regular confirmation endpoint.
+
+| Delivery to workspace A's receiver | Observed result |
+| --- | --- |
+| Attempts 1 and 2 | The receiver returned HTTP 503 twice. PostgreSQL recorded two attempts and a pending event. The test killed the API process that runs the sender and started a new process against the same database. |
+| Attempt 3 | The new process sent the same event. The receiver verified its signature and committed one row. The test killed the sender again while the receiver was withholding its response. |
+| Attempt 4 | After the delivery lease expired, the third process resent the same body and event ID. The receiver's unique key matched the existing row. It inserted zero rows and returned HTTP 204. CoSpace recorded the delivery as complete. |
+
+All four requests passed independent HMAC verification. Reusing a signature after adding one byte to the body returned HTTP 401. Two concurrent confirmations returned identical receipts and produced one task and one outbox row. A forced outbox insertion failure in an earlier transaction rolled back the task as well.
+
+Workspace B's owner received HTTP 404 when attempting to confirm A's proposal. B's receiver received zero requests for A. As a positive control, B then confirmed its own proposal and its receiver acknowledged that separate event with HTTP 204.
+
+The run produced event `9b5edefa-9163-408d-99ac-c84792eddb54` for task `de8a26ba-4c4f-4d96-b044-9757b798d272`. The three successive sender process IDs were `66752`, `66757`, and `66786`. The [integration test](../tests/integration/task-webhook.test.mjs) reproduces the experiment with `COSPACE_PILOT_TEST_DATABASE_URL` set to an empty disposable PostgreSQL database and `npm run test:webhook`.

@@ -38,6 +38,7 @@ import {
   validateRuntime,
 } from "./config";
 import { registerEmailAuth } from "./email-auth";
+import { enqueueConfirmedTask, startTaskWebhooks } from "./task-webhooks";
 import { requireMigrations } from "./migrate";
 import { aiInfo, generate } from "./ai";
 import { readMetrics, toPrometheusMetrics } from "./ai-telemetry";
@@ -661,6 +662,7 @@ async function applyRun(req: FastifyRequest): Promise<ApplyRunResponse> {
   const { id } = z.object({ id: z.uuid() }).parse(req.params);
   const c = await pool.connect();
   let result: unknown;
+  let confirmedTasks = false;
   let changes: Awaited<ReturnType<typeof recordEvent>>[];
   try {
     await beginWorkspace(c, req.workspaceId);
@@ -690,8 +692,15 @@ async function applyRun(req: FastifyRequest): Promise<ApplyRunResponse> {
           "INSERT INTO tasks(id,title,assignee,due_at,source,workspace_id) VALUES($1,$2,$3,$4,$5,$6)",
           [tid, t.title, t.assignee, t.due_at || null, id, req.workspaceId],
         );
+        await enqueueConfirmedTask(c, req.workspaceId, id, {
+          id: tid,
+          title: t.title,
+          assignee: t.assignee ?? null,
+          due_at: t.due_at ?? null,
+        });
         taskIds.push(tid);
       }
+      confirmedTasks = taskIds.length > 0;
       result = {
         taskIds,
         ...(pilot ? { approved } : {}),
@@ -751,6 +760,7 @@ async function applyRun(req: FastifyRequest): Promise<ApplyRunResponse> {
   } finally {
     c.release();
   }
+  if (confirmedTasks) taskWebhooks.wake(req.workspaceId);
   for (const change of changes) broadcast(change, req.workspaceId);
   return { ok: true, result };
 }
@@ -895,6 +905,9 @@ app.server.on("upgrade", async (req, socket, head) => {
     socket.destroy();
   }
 });
+const taskWebhooks = startTaskWebhooks((workspaceId) => {
+  app.log.error({ workspaceId }, "Task webhook database operation failed");
+});
 await app.listen({ host: "127.0.0.1", port: apiPort });
 await collab.listen();
 console.log(
@@ -939,6 +952,7 @@ async function close() {
   for (const ws of sockets.keys()) ws.close();
   await collab.destroy();
   await app.close();
+  await taskWebhooks.stop();
   await pool.end();
   process.exit(0);
 }

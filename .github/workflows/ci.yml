@@ -53,5 +53,10 @@ jobs:
         env:
           COSPACE_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/cospace_test
 
+      - name: Test signed task webhook recovery and isolation
+        run: npm run test:webhook
+        env:
+          COSPACE_PILOT_TEST_DATABASE_URL: postgres://postgres:postgres@localhost:5432/cospace_test
+
       - name: Build Next.js production bundle
         run: npm run build
