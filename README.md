@@ -6,7 +6,7 @@ CoSpace 是一个可以实际运行的 AI 团队协作工作台。讨论、协�
 
 ## 公网试用 · Hosted pilot
 
-[Two-minute case study (English)](docs/PILOT-CASE-STUDY.md) · [双账号验收记录 / Acceptance record](docs/PILOT-ACCEPTANCE.md) · [已加入工作区的成员登录 / Member sign-in](https://cospace-pilot.onrender.com/)
+[两分钟英文案例 · From meeting notes to an assigned task](docs/PILOT-CASE-STUDY.md) · [Webhook 公网验收 · 四次投递、接收端入库一次](docs/PILOT-ACCEPTANCE.md#december-6-2026--public-webhook-delivery-across-a-render-restart) · [完整验收记录](docs/PILOT-ACCEPTANCE.md) · [已加入工作区的成员登录 / Member sign-in](https://cospace-pilot.onrender.com/)
 
 两位成员共同编辑一份会议纪要。AI 从原文提取两条行动项，管理员修订其中一条并指定负责人，另一位成员实时收到任务。公网试用版运行在 Render，数据保存在 Neon PostgreSQL。
 
