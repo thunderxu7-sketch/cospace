@@ -14,6 +14,30 @@ import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import pg from "pg";
 import { migrate } from "../../server/migrate.ts";
+import {
+  databaseRetryDelayMs,
+  nextScanDelayMs,
+} from "../../server/task-webhook-schedule.ts";
+
+test("webhook scheduler pauses on skipped overdue rows without delaying future deadlines", () => {
+  for (const due of [-60_000, -1, 0]) {
+    const delay = nextScanDelayMs(due);
+    assert.ok(delay >= 250 && delay <= 1000);
+  }
+  assert.equal(nextScanDelayMs(75), 75);
+  assert.equal(nextScanDelayMs(15_000), 15_000);
+  assert.equal(nextScanDelayMs(3_600_000), 600_000);
+  assert.equal(nextScanDelayMs(null), 600_000);
+});
+
+test("webhook scheduler bounds consecutive database retries", () => {
+  let delay = 0;
+  const retries = Array.from({ length: 8 }, () => {
+    delay = databaseRetryDelayMs(delay);
+    return delay;
+  });
+  assert.deepEqual(retries, [250, 500, 1000, 2000, 4000, 5000, 5000, 5000]);
+});
 
 async function listen(server) {
   server.listen(0, "127.0.0.1");
@@ -76,7 +100,9 @@ test(
       new URL("../../deploy/grant-runtime.sql", import.meta.url),
       "utf8",
     );
-    await db.query(grants.replaceAll(':"runtime_role"', role));
+    const grantRuntime = () =>
+      db.query(grants.replaceAll(':"runtime_role"', role));
+    await grantRuntime();
     const runtime = new URL(connectionString);
     runtime.username = role;
     runtime.password = password;
@@ -138,6 +164,9 @@ test(
       );
     }
     const calls = { A: [], B: [] };
+    const secondFailure = Promise.withResolvers();
+    const retryAfter = 7;
+    const firstBetaAck = Promise.withResolvers();
     const receiver = createServer(async (req, res) => {
       try {
         const team = teams.find((team) => req.url === "/" + team.name);
@@ -156,6 +185,10 @@ test(
         assert.equal(event.workspaceId, team.workspaceId);
         assert.equal(event.type, "task.confirmed");
         if (team === alpha && calls.A.length <= 2) {
+          if (calls.A.length === 2) {
+            await secondFailure.promise;
+            res.setHeader("Retry-After", String(retryAfter));
+          }
           call.status = 503;
           res.writeHead(503).end();
           return;
@@ -167,6 +200,7 @@ test(
         call.inserted = rowCount;
         // Keep the third response open until the test kills the sender after this commit.
         if (team === alpha && calls.A.length === 3) return;
+        if (team === beta && calls.B.length === 1) await firstBetaAck.promise;
         call.status = 204;
         res.writeHead(204).end();
       } catch (error) {
@@ -182,7 +216,7 @@ test(
     );
     const origin = "http://127.0.0.1:" + api;
     const env = {
-      ...process.env,
+      PATH: process.env.PATH,
       DATABASE_URL: runtime.href,
       COSPACE_MODE: "pilot",
       APP_ORIGIN: origin,
@@ -198,12 +232,20 @@ test(
     };
     let child;
     let exited;
-    async function start() {
+    let stderr;
+    function launch(overrides) {
+      stderr = "";
       child = spawn(process.execPath, ["--import", "tsx", "server/index.ts"], {
-        env,
-        stdio: ["ignore", "ignore", "inherit"],
+        env: { ...env, ...overrides },
+        stdio: ["ignore", "ignore", "pipe"],
       });
-      exited = once(child, "exit");
+      child.stderr.setEncoding("utf8").on("data", (chunk) => {
+        stderr += chunk;
+      });
+      exited = once(child, "close");
+    }
+    async function start(overrides) {
+      launch(overrides);
       await waitFor(async () => {
         assert.equal(child.exitCode, null, "API exited during startup");
         return fetch(origin + "/api/ready")
@@ -211,6 +253,23 @@ test(
           .catch(() => false);
       }, "pilot API");
       return child.pid;
+    }
+    async function expectMissingGrants(permissions) {
+      launch();
+      await waitFor(
+        () => child.exitCode !== null,
+        "pilot startup rejection for missing grants",
+        10_000,
+      );
+      const [code] = await exited;
+      assert.equal(code, 1);
+      const missing = Array.from(
+        stderr.matchAll(/public\.task_webhook_outbox ([A-Z]+)/g),
+        (match) => match[1],
+      );
+      assert.deepEqual(missing.sort(), permissions.toSorted());
+      assert.match(stderr, /deploy\/grant-runtime\.sql/);
+      assert.ok(!stderr.includes(password) && !stderr.includes(alpha.secret));
     }
     async function stop(signal) {
       if (child && child.exitCode === null && child.signalCode === null)
@@ -232,14 +291,31 @@ test(
     async function outbox(team) {
       return (
         await db.query(
-          "SELECT * FROM task_webhook_outbox WHERE workspace_id=$1",
+          "SELECT *, now() AS observed_at FROM task_webhook_outbox WHERE workspace_id=$1",
           [team.workspaceId],
         )
       ).rows;
     }
 
     try {
-      const firstPid = await start();
+      // Migration 006 is present but the runtime login still has its old grants.
+      await db.query(`REVOKE ALL ON task_webhook_outbox FROM ${role}`);
+      // Bootstrap, outbound email and document deletion are not used by this API.
+      await db.query(`REVOKE INSERT ON workspaces, email_links FROM ${role}`);
+      await db.query(`REVOKE DELETE ON documents FROM ${role}`);
+      for (const config of [undefined, "[]"]) {
+        await start({ COSPACE_TASK_WEBHOOKS: config });
+        await stop("SIGTERM");
+      }
+      await expectMissingGrants(["SELECT", "INSERT", "UPDATE"]);
+      await db.query(`GRANT SELECT, INSERT ON task_webhook_outbox TO ${role}`);
+      await expectMissingGrants(["UPDATE"]);
+      await grantRuntime();
+
+      // Limit server-side eviction to this sender's disposable connections.
+      const idleRuntime = new URL(runtime);
+      idleRuntime.searchParams.set("options", "-c idle_session_timeout=750ms");
+      const firstPid = await start({ DATABASE_URL: idleRuntime.href });
       assert.equal((await apply(beta, alpha.run)).status, 404);
       // Force just the outbox insert to fail after the task insert, then retry the same run.
       await db.query(
@@ -264,15 +340,56 @@ test(
       assert.deepEqual(receipts[0], receipts[1]);
       assert.equal(receipts[0].result.taskIds.length, 1);
       const taskId = receipts[0].result.taskIds[0];
-      const failed = await waitFor(async () => {
+      await waitFor(() => {
+        assert.equal(child.exitCode, null, "idle disconnect killed the API");
+        return calls.A[1];
+      }, "second attempt waiting at receiver");
+      // The sender has committed its lease and returned the connection. Let
+      // PostgreSQL close every idle connection while this response is on hold.
+      await waitFor(
+        async () => {
+          assert.equal(child.exitCode, null, "idle disconnect killed the API");
+          const sessions = await db.query(
+            "SELECT 1 FROM pg_stat_activity WHERE usename=$1",
+            [role],
+          );
+          return sessions.rowCount === 0 && stderr.includes("57P05");
+        },
+        "server-side idle disconnect during delivery",
+        3000,
+      );
+      assert.ok(!stderr.includes(password) && !stderr.includes(alpha.secret));
+      assert.equal((await fetch(origin + "/api/ready")).status, 200);
+      assert.equal(child.pid, firstPid);
+
+      const [pending] = await outbox(alpha);
+      assert.equal(calls.A[1].status, null);
+      assert.equal(pending.attempts, 2);
+      assert.equal(pending.last_http_status, 503); // Left over from attempt one.
+      assert.equal(pending.delivered_at, null);
+      // Use the database clock on both sides of the response. The second
+      // Retry-After must replace the lease, not just retain the first status.
+      async function persistedSecondFailure() {
         const [row] = await outbox(alpha);
         return (
-          row?.attempts === 2 &&
+          row?.event_id === pending.event_id &&
+          row.attempts === 2 &&
           row.last_http_status === 503 &&
           !row.delivered_at &&
+          row.next_attempt_at < pending.next_attempt_at &&
+          row.next_attempt_at.getTime() >=
+            pending.observed_at.getTime() + retryAfter * 1000 &&
+          row.next_attempt_at.getTime() <=
+            row.observed_at.getTime() + retryAfter * 1000 &&
           row
         );
-      }, "two persisted 503 responses");
+      }
+      assert.equal(await persistedSecondFailure(), false);
+      secondFailure.resolve();
+      const failed = await waitFor(
+        persistedSecondFailure,
+        "second 503 and its Retry-After replacing the lease",
+      );
       assert.deepEqual(
         calls.A.map((c) => c.status),
         [503, 503],
@@ -332,14 +449,91 @@ test(
       );
       assert.equal(calls.B.length, 0);
       assert.equal((await outbox(beta)).length, 0);
-      // Positive control: B is listening and its own valid event can be delivered.
+      // Hold B's first row after the receiver committed but before the 204.
+      // A second run in the SAME workspace must progress behind this lock.
       assert.equal((await apply(beta)).status, 200);
       await waitFor(
-        async () => (await outbox(beta))[0]?.delivered_at,
-        "B's independent event",
+        () => calls.B[0]?.inserted === 1,
+        "B's first receiver commit",
       );
-      assert.equal(calls.B.length, 1);
-      assert.equal(JSON.parse(calls.B[0].body).runId, beta.run);
+      const locked = JSON.parse(calls.B[0].body);
+      assert.equal(locked.runId, beta.run);
+      const followup = randomUUID();
+      const blocker = await db.connect();
+      try {
+        await blocker.query("BEGIN");
+        const {
+          rows: [claim],
+        } = await blocker.query(
+          "SELECT attempts, delivered_at, pg_backend_pid() AS locker FROM task_webhook_outbox WHERE event_id=$1 FOR UPDATE",
+          [locked.id],
+        );
+        assert.equal(claim.attempts, 1);
+        assert.equal(claim.delivered_at, null);
+        assert.equal(calls.B[0].status, null);
+        firstBetaAck.resolve();
+        await waitFor(
+          async () => {
+            const { rowCount } = await db.query(
+              "SELECT 1 FROM pg_stat_activity WHERE usename=$1 AND $2=ANY(pg_blocking_pids(pid))",
+              [role, claim.locker],
+            );
+            return rowCount === 1;
+          },
+          "first acknowledgement waiting for the test row lock",
+          3000,
+        );
+        await db.query(
+          `INSERT INTO runs(id,user_id,workspace_id,mode,status,proposal)
+           SELECT $1,user_id,workspace_id,mode,'ready',proposal FROM runs WHERE id=$2`,
+          [followup, beta.run],
+        );
+        const response = await apply(beta, followup, "Follow-up");
+        assert.equal(response.status, 200);
+        const [followupTask] = (await response.json()).result.taskIds;
+        const later = await waitFor(
+          async () =>
+            (await outbox(beta)).find(
+              (row) => row.task_id === followupTask && row.delivered_at,
+            ),
+          "same-workspace acknowledgement while the first row remains locked",
+          8000,
+        );
+        assert.equal(later.attempts, 1);
+        assert.equal(later.last_http_status, 204);
+        assert.equal(JSON.parse(calls.B[1].body).runId, followup);
+        // Let the lease expire under the lock. SKIP LOCKED must not lose the
+        // overdue event when the only remaining pending row cannot be claimed.
+        await waitFor(
+          async () =>
+            (await outbox(beta)).some(
+              (row) =>
+                row.event_id === locked.id &&
+                row.next_attempt_at <= row.observed_at,
+            ),
+          "locked lease to expire",
+          20_000,
+        );
+        assert.equal(calls.B.length, 2);
+      } finally {
+        await blocker.query("ROLLBACK");
+        blocker.release();
+      }
+      const recovered = await waitFor(
+        async () =>
+          (await outbox(beta)).find(
+            (row) => row.event_id === locked.id && row.delivered_at,
+          ),
+        "automatic redelivery after releasing the acknowledgement lock",
+        5000,
+      );
+      assert.equal(recovered.attempts, 2);
+      assert.equal(recovered.last_http_status, 204);
+      assert.deepEqual(
+        calls.B.map((call) => call.inserted),
+        [1, 1, 0],
+      );
+      assert.deepEqual(calls.B[2].body, calls.B[0].body);
       assert.equal(
         (
           await db.query(
@@ -368,10 +562,13 @@ test(
           receiverInserts: [1, 0],
           alphaEventsAtBeta: 0,
           betaControl: 204,
+          betaReceiverInserts: calls.B.map((call) => call.inserted),
           modifiedBody: bad.status,
         }),
       );
     } finally {
+      secondFailure.resolve();
+      firstBetaAck.resolve();
       await stop("SIGTERM");
       receiver.closeAllConnections();
       await new Promise((resolve) => receiver.close(resolve));

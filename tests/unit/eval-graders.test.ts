@@ -170,6 +170,45 @@ describe("offline eval golden dataset and deterministic graders", () => {
     expect(leaked.passed).toBe(false);
   });
 
+  it("requires whole numbers in rwt-03 even next to units or punctuation", () => {
+    const item = cases.find((c) => c.id === "rwt-03")!;
+    const corrected = item.input.selectedText!.replace("影向", "影响");
+    expect(gradeCase(item, corrected).passed).toBe(true);
+    expect(gradeCase(item, corrected.replace("15", "（15）")).passed).toBe(
+      true,
+    );
+    expect(gradeCase(item, corrected.replaceAll(" 分钟", "分钟")).passed).toBe(
+      true,
+    );
+    for (const [minutes, rollback] of [
+      ["150", "30"],
+      ["115", "3"],
+      ["15", "30"],
+      ["15.5", "3"],
+      ["15", "0.3"],
+      ["15,000", "3"],
+      ["15", "3e1"],
+      ["15", "-3"],
+    ]) {
+      const output = corrected.replace("3", rollback).replace("15", minutes);
+      const result = gradeCase(item, output);
+      expect(result.passed, output).toBe(false);
+      expect(result.checks.filter((check) => !check.passed)).toEqual([
+        expect.objectContaining({ name: "preserve_tokens" }),
+      ]);
+    }
+  });
+
+  it("matches decimal tokens exactly and keeps literal matching for text", () => {
+    const item = {
+      ...cases.find((c) => c.id === "rwt-03")!,
+      assertions: { mustPreserveTokens: ["1.5", "v2", "时长"] },
+    };
+    expect(gradeCase(item, "v2接口时长为1.5秒。").passed).toBe(true);
+    expect(gradeCase(item, "v2接口时长为11.5秒。").passed).toBe(false);
+    expect(gradeCase(item, "v3接口时长为1.5秒。").passed).toBe(false);
+  });
+
   it("grades schedule conflict detection and dependency order", () => {
     const sch02 = cases.find((c) => c.id === "sch-02")!;
     const good = gradeCase(

@@ -1,49 +1,15 @@
-import { createHash, createHmac, randomUUID } from "node:crypto";
+import { createHmac, randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { PoolClient } from "pg";
-import { z } from "zod";
 import { workspaceSql } from "./db";
+import {
+  taskWebhookDestinations,
+  type Destination,
+} from "./task-webhook-config";
+import { databaseRetryDelayMs, nextScanDelayMs } from "./task-webhook-schedule";
 
-const destinationSchema = z.array(
-  z.object({
-    workspaceId: z.string().min(1),
-    url: z.url(),
-    secret: z.string().min(32),
-  }),
-);
-type Destination = z.infer<typeof destinationSchema>[number] & { key: string };
-
-function loadDestinations() {
-  const destinations = new Map<string, Destination>();
-  const config = process.env.COSPACE_TASK_WEBHOOKS;
-  if (!config) return destinations;
-  try {
-    for (const item of destinationSchema.parse(JSON.parse(config))) {
-      const url = new URL(item.url);
-      const localHttp =
-        url.protocol === "http:" &&
-        ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
-      if (
-        (!localHttp && url.protocol !== "https:") ||
-        url.username ||
-        url.password ||
-        url.hash ||
-        destinations.has(item.workspaceId)
-      )
-        throw new Error();
-      destinations.set(item.workspaceId, {
-        ...item,
-        url: url.href,
-        key: createHash("sha256").update(url.href).digest("hex"),
-      });
-    }
-  } catch {
-    throw new Error("Invalid COSPACE_TASK_WEBHOOKS configuration.");
-  }
-  return destinations;
-}
-
-const destinations = loadDestinations();
+const destinations = taskWebhookDestinations();
+const deliveryTimeouts = { lockMs: 750, statementMs: 3000 };
 
 export async function enqueueConfirmedTask(
   db: PoolClient,
@@ -90,6 +56,7 @@ async function deliverNext(destination: Destination) {
      UPDATE task_webhook_outbox o SET attempts=o.attempts+1, next_attempt_at=now()+interval '15 seconds'
      FROM due WHERE o.event_id=due.event_id RETURNING o.event_id,o.body,o.attempts`,
     [workspaceId, key],
+    deliveryTimeouts,
   );
   if (!row) {
     const [next] = await workspaceSql<{ ms: number | null }>(
@@ -98,9 +65,9 @@ async function deliverNext(destination: Destination) {
        FROM task_webhook_outbox
        WHERE workspace_id=$1 AND destination_key=$2 AND delivered_at IS NULL`,
       [workspaceId, key],
+      deliveryTimeouts,
     );
-    // Rescan occasionally for commits made by another instance during deployment.
-    return Math.max(0, Math.min(next.ms ?? 600_000, 600_000));
+    return nextScanDelayMs(next.ms);
   }
   const timestamp = String(Math.floor(Date.now() / 1000));
   const signature = createHmac("sha256", destination.secret)
@@ -144,28 +111,35 @@ async function deliverNext(destination: Destination) {
        delivered_at=CASE WHEN $4 THEN now() END, next_attempt_at=now()+$5*interval '1 second'
      WHERE event_id=$1 AND attempts=$2 AND delivered_at IS NULL`,
     [row.event_id, row.attempts, status, delivered, delaySeconds],
+    deliveryTimeouts,
   );
   return 0;
 }
 
 export function startTaskWebhooks(onError: (workspaceId: string) => void) {
-  let stopping = false;
+  const shutdown = new AbortController();
   const waits = new Map<string, AbortController>();
   async function send(destination: Destination) {
-    while (!stopping) {
+    let retryMs = 0;
+    while (!shutdown.signal.aborted) {
       // Install before checking the queue so a concurrent commit cannot miss its wakeup.
       const wakeup = new AbortController();
       waits.set(destination.workspaceId, wakeup);
-      let delay = 5000;
+      let signal = wakeup.signal;
+      let delay: number;
       try {
         delay = await deliverNext(destination);
+        retryMs = 0;
       } catch {
         onError(destination.workspaceId);
+        // The lease recovers a lost acknowledgement. Retry the queue, even if
+        // new commits keep arriving, without letting them cancel error backoff.
+        retryMs = databaseRetryDelayMs(retryMs);
+        delay = retryMs;
+        signal = shutdown.signal;
       }
       if (delay > 0) {
-        await sleep(delay, undefined, { signal: wakeup.signal }).catch(
-          () => {},
-        );
+        await sleep(delay, undefined, { signal }).catch(() => {});
       }
     }
   }
@@ -175,7 +149,7 @@ export function startTaskWebhooks(onError: (workspaceId: string) => void) {
       waits.get(workspaceId)?.abort();
     },
     async stop() {
-      stopping = true;
+      shutdown.abort();
       for (const wait of waits.values()) wait.abort();
       await workers;
     },

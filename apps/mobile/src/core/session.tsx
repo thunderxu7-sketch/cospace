@@ -1,4 +1,5 @@
 import type { MobileSession } from "@contracts";
+import { File, Paths } from "expo-file-system";
 import * as SecureStore from "expo-secure-store";
 import {
   createContext,
@@ -6,207 +7,138 @@ import {
   useCallback,
   useContext,
   useEffect,
-  useRef,
   useState,
 } from "react";
+import type { ReviewAction } from "./review";
+import {
+  expiredMessage,
+  initialSession,
+  SessionStore,
+  type SessionState,
+} from "./session-store";
 import { ApiError, request, type RequestOptions } from "./transport";
 
 const storageKey = "cospace.account.v1";
 const storageOptions = {
   keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY,
 };
-const expiredMessage = "连接已失效，请用网页上生成的新配对码重新连接。";
 
-type PendingReview = { id: string };
-type Account = { session: MobileSession; pendingReview: PendingReview | null };
+// Only a flag goes outside SecureStore, never a token or user ID.
+function disconnectMarker() {
+  return new File(Paths.document, "cospace-disconnect-pending");
+}
 
-type SessionContextValue = {
-  account: Account | null;
+const storage = {
+  read: () => SecureStore.getItemAsync(storageKey, storageOptions),
+  write: (value: string) =>
+    SecureStore.setItemAsync(storageKey, value, storageOptions),
+  remove: () => SecureStore.deleteItemAsync(storageKey, storageOptions),
+  // File.exists can also be false on permission errors. info() reports them.
+  isBlocked: () => disconnectMarker().info().exists,
+  block: () => disconnectMarker().write("1"),
+  unblock: () => {
+    const marker = disconnectMarker();
+    if (marker.info().exists) marker.delete();
+  },
+};
+
+type SessionContextValue = SessionState & {
   restoring: boolean;
-  notice: string;
+  retryStorage: () => Promise<void>;
   connect: (code: string) => Promise<void>;
   disconnect: () => Promise<void>;
   call: <T>(route: string, options?: RequestOptions) => Promise<T>;
-  rememberReview: (id: string) => Promise<void>;
+  rememberReview: (
+    id: string,
+    action: ReviewAction,
+    retry: boolean,
+  ) => Promise<void>;
   clearReview: (id: string) => Promise<void>;
 };
 
 const SessionContext = createContext<SessionContextValue | null>(null);
 
-async function writeAccount(account: Account | null) {
-  if (account) {
-    await SecureStore.setItemAsync(
-      storageKey,
-      JSON.stringify(account),
-      storageOptions,
-    );
-    return;
-  }
-  try {
-    await SecureStore.deleteItemAsync(storageKey, storageOptions);
-  } catch {
-    await SecureStore.setItemAsync(storageKey, "null", storageOptions);
-  }
+function revoke(token: string) {
+  return request("/mobile/session", { method: "DELETE" }, token);
 }
 
 export function SessionProvider({ children }: { children: ReactNode }) {
-  const [account, setAccount] = useState<Account | null>(null);
-  const [restoring, setRestoring] = useState(true);
-  const [notice, setNotice] = useState("");
-  const current = useRef<Account | null>(null);
-  const writes = useRef<Promise<void>>(Promise.resolve());
-  const session = account?.session;
-
-  const update = useCallback(
-    (getNext: (before: Account | null) => Account | null) => {
-      const write = writes.current.then(async () => {
-        const next = getNext(current.current);
-        if (next === current.current) return false;
-        try {
-          await writeAccount(next);
-        } catch {
-          if (next) throw new Error("手机安全存储不可用，请解锁手机后重试。");
-        }
-        current.current = next;
-        setAccount(next);
-        return true;
-      });
-      writes.current = write.then(
-        () => undefined,
-        () => undefined,
-      );
-      return write;
-    },
-    [],
-  );
+  const [state, setState] = useState(initialSession);
+  const [store] = useState(() => new SessionStore(storage, setState));
+  const session = state.account?.session;
 
   useEffect(() => {
-    let mounted = true;
-    void (async () => {
-      try {
-        const raw = await SecureStore.getItemAsync(storageKey, storageOptions);
-        if (!mounted || !raw) return;
-        const saved: Account | null = JSON.parse(raw);
-        if (!saved) return;
-        if (
-          !saved.session?.token ||
-          !(Date.parse(saved.session.expiresAt) > Date.now())
-        ) {
-          await writeAccount(null);
-          if (mounted) setNotice(expiredMessage);
-          return;
-        }
-        current.current = saved;
-        setAccount(saved);
-      } catch {
-        if (mounted) setNotice("未能恢复手机上的连接，请重新配对。");
-      } finally {
-        if (mounted) setRestoring(false);
-      }
-    })();
-    return () => {
-      mounted = false;
-    };
-  }, []);
-
-  const forget = useCallback(
-    async (token: string, message: string) => {
-      const changed = await update((before) =>
-        before?.session.token === token ? null : before,
-      );
-      if (changed) setNotice(message);
-    },
-    [update],
-  );
+    void store.restore();
+  }, [store]);
 
   useEffect(() => {
     if (!session) return;
     const timer = setTimeout(
-      () => void forget(session.token, expiredMessage),
+      () => void store.forget(session.token, expiredMessage),
       Math.max(0, Date.parse(session.expiresAt) - Date.now()),
     );
     return () => clearTimeout(timer);
-  }, [forget, session]);
+  }, [store, session]);
 
   const connect = useCallback(
     async (code: string) => {
+      if (!store.canConnect) throw new Error("请先完成上一次连接的清理。");
       const next = await request<MobileSession>("/mobile/session", {
         method: "POST",
         body: { code },
       });
       try {
-        await update(() => ({ session: next, pendingReview: null }));
-        setNotice("");
+        await store.pair(next);
       } catch (error) {
-        void request("/mobile/session", { method: "DELETE" }, next.token).catch(
-          () => undefined,
-        );
+        void revoke(next.token).catch(() => undefined);
         throw error;
       }
     },
-    [update],
+    [store],
   );
 
   const disconnect = useCallback(async () => {
-    if (!session) return;
-    await forget(session.token, "");
-    // Clear the phone session even when the server is out of reach.
-    void request("/mobile/session", { method: "DELETE" }, session.token).catch(
-      () => undefined,
-    );
-  }, [forget, session]);
+    if (session) await store.disconnect(session.token, revoke);
+  }, [store, session]);
 
   const call = useCallback(
     async <T,>(route: string, options?: RequestOptions) => {
-      if (!session || current.current?.session.token !== session.token) {
+      if (!session || store.account?.session.token !== session.token) {
         throw new ApiError(expiredMessage, 401);
       }
       try {
         return await request<T>(route, options, session.token);
       } catch (error) {
         if (error instanceof ApiError && error.status === 401) {
-          await forget(session.token, expiredMessage);
+          await store.forget(session.token, expiredMessage);
         }
         throw error;
       }
     },
-    [forget, session],
+    [store, session],
   );
 
   const rememberReview = useCallback(
-    async (id: string) => {
-      await update((before) => {
-        if (!before || before.session.token !== session?.token) {
-          throw new ApiError(expiredMessage, 401);
-        }
-        if (before.pendingReview && before.pendingReview.id !== id) {
-          throw new Error("还有一条操作待核对，请先查看它的结果。");
-        }
-        return { ...before, pendingReview: { id } };
-      });
+    async (id: string, action: ReviewAction, retry: boolean) => {
+      if (!session) throw new ApiError(expiredMessage, 401);
+      await store.rememberReview(session.token, id, action, retry);
     },
-    [session, update],
+    [store, session],
   );
 
   const clearReview = useCallback(
     async (id: string) => {
-      await update((before) =>
-        before &&
-        before.session.token === session?.token &&
-        before.pendingReview?.id === id
-          ? { ...before, pendingReview: null }
-          : before,
-      );
+      if (session) await store.clearReview(session.token, id);
     },
-    [session, update],
+    [store, session],
   );
 
   return (
     <SessionContext.Provider
       value={{
-        account,
-        restoring,
-        notice,
+        ...state,
+        restoring: state.phase === "restoring",
+        retryStorage: () => store.retry(),
         connect,
         disconnect,
         call,

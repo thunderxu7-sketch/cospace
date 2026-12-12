@@ -1,11 +1,22 @@
 import pg from "pg";
 import { randomBytes, scryptSync } from "node:crypto";
+import { configuredEmail } from "./email-delivery";
 import { migrate } from "./migrate";
+import { taskWebhookDestinations } from "./task-webhook-config";
+
 export const pool = new pg.Pool({
   connectionString:
     process.env.DATABASE_URL ||
     "postgres://cospace:cospace_local_only@127.0.0.1:55437/cospace",
 });
+// pg-pool has already evicted the idle client. The raw error includes that client.
+pool.on("error", (error) => {
+  const code = error instanceof pg.DatabaseError ? error.code : undefined;
+  console.error("Idle PostgreSQL connection discarded", {
+    sqlState: code && /^[0-9A-Z]{5}$/.test(code) ? code : "unknown",
+  });
+});
+
 export const sql = async (query: string, args: unknown[] = []) =>
   (await pool.query(query, args)).rows;
 // The transaction owns the workspace setting, even when the pool reuses a connection.
@@ -21,18 +32,34 @@ export async function beginWorkspace(
 
 export async function workspaceSql<
   Row extends pg.QueryResultRow = pg.QueryResultRow,
->(workspaceId: string, query: string, args: unknown[] = []): Promise<Row[]> {
+>(
+  workspaceId: string,
+  query: string,
+  args: unknown[] = [],
+  timeouts?: { lockMs: number; statementMs: number },
+): Promise<Row[]> {
   const client = await pool.connect();
+  let discard = false;
   try {
     await beginWorkspace(client, workspaceId);
+    if (timeouts) {
+      await client.query(
+        "SELECT set_config('lock_timeout', $1, true), set_config('statement_timeout', $2, true)",
+        [`${timeouts.lockMs}ms`, `${timeouts.statementMs}ms`],
+      );
+    }
     const result = await client.query<Row>(query, args);
     await client.query("COMMIT");
     return result.rows;
   } catch (error) {
-    await client.query("ROLLBACK");
+    try {
+      await client.query("ROLLBACK");
+    } catch {
+      discard = true;
+    }
     throw error;
   } finally {
-    client.release();
+    client.release(discard);
   }
 }
 
@@ -45,6 +72,40 @@ export async function checkRuntimeRls() {
   if (!role.enforced)
     throw new Error(
       "Pilot DATABASE_URL must use a non-owner login subject to workspace RLS.",
+    );
+  // Check individual API operations. A comma-separated list in has_table_privilege
+  // succeeds if *any* of its privileges is granted. FOR UPDATE also needs UPDATE.
+  const missing = await sql(
+    `SELECT relation, permission
+     FROM (VALUES
+       ('public.workspaces', ARRAY['SELECT','UPDATE']),
+       ('public.workspace_members', ARRAY['SELECT','INSERT','UPDATE']),
+       ('public.users', ARRAY['SELECT','INSERT','UPDATE']),
+       ('public.sessions', ARRAY['SELECT','INSERT','DELETE']),
+       ('public.tickets', ARRAY['SELECT','INSERT','DELETE']),
+       ('public.email_links', ARRAY['SELECT','UPDATE']),
+       ('public.email_links', CASE WHEN $1 THEN ARRAY['INSERT'] END),
+       ('public.documents', ARRAY['SELECT','INSERT','UPDATE']),
+       ('public.tasks', ARRAY['SELECT','INSERT','UPDATE','DELETE']),
+       ('public.events', ARRAY['SELECT','INSERT','DELETE']),
+       ('public.runs', ARRAY['SELECT','INSERT','UPDATE']),
+       ('public.mutations', ARRAY['SELECT','INSERT']),
+       ('public.sheets', ARRAY['SELECT','INSERT','UPDATE']),
+       ('public.task_webhook_outbox', CASE WHEN $2 THEN ARRAY['SELECT','INSERT','UPDATE'] END)
+     ) AS required(relation, permissions)
+     CROSS JOIN LATERAL unnest(permissions) AS p(permission)
+     WHERE NOT has_table_privilege(relation, permission)
+     UNION ALL
+     SELECT 'public.events_id_seq', 'USAGE'
+     WHERE NOT has_sequence_privilege('public.events_id_seq', 'USAGE')
+       AND NOT has_sequence_privilege('public.events_id_seq', 'UPDATE')`,
+    [!!configuredEmail(), taskWebhookDestinations().size > 0],
+  );
+  if (missing.length)
+    throw new Error(
+      `Missing pilot database privileges: ${missing
+        .map(({ relation, permission }) => `${relation} ${permission}`)
+        .join(", ")}. Re-run deploy/grant-runtime.sql for the runtime role.`,
     );
   return role.name;
 }

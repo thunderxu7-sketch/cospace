@@ -16,7 +16,7 @@ export default function RootLayout() {
 }
 
 function Routes() {
-  const { account } = useSession();
+  const { account, phase } = useSession();
   return (
     <Stack
       initialRouteName="index"
@@ -30,7 +30,7 @@ function Routes() {
       }}
     >
       <Stack.Screen name="index" options={{ headerShown: false }} />
-      <Stack.Protected guard={!account}>
+      <Stack.Protected guard={!account && phase === "ready"}>
         <Stack.Screen name="connect" options={{ headerShown: false }} />
       </Stack.Protected>
       <Stack.Protected guard={!!account}>

@@ -1,5 +1,6 @@
 "use client";
 import { useDialogFocus } from "@/lib/use-dialog-focus";
+import { useLeaveGuard } from "@/lib/use-leave-guard";
 import { useEffect, useState, useRef } from "react";
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -105,7 +106,12 @@ export default function WorkspaceApp() {
     window.addEventListener("hashchange", read);
     return () => window.removeEventListener("hashchange", read);
   }, []);
-  const [view, setView] = useState<View>("chat");
+  const [view, selectView] = useState<View>("chat");
+  const { canLeave, onLeaveGuard } = useLeaveGuard();
+  function setView(next: View) {
+    if (view !== next && !canLeave()) return;
+    selectView(next);
+  }
   const [online, setOnline] = useState(false);
   const [people, setPeople] = useState<string[]>([]);
   const [ai, setAi] = useState<{ mode: string; context?: DocContext } | null>(
@@ -168,10 +174,24 @@ export default function WorkspaceApp() {
           void client.invalidateQueries({ queryKey: ["workspace"] });
       };
       ws.onclose = (event) => {
+        if (stopped) return;
         setOnline(false);
         setPeople([]);
         if (event.code === 4001) {
-          void client.invalidateQueries({ queryKey: ["workspace"] });
+          // A different tab may already have renewed the cookie. A valid
+          // session for the same identity won't retrigger this effect.
+          const queryKey = ["workspace"];
+          void client.invalidateQueries({ queryKey }).then(() => {
+            const state = client.getQueryState<Workspace>(queryKey);
+            if (
+              !stopped &&
+              state?.status === "success" &&
+              state.data?.user.id === data.user.id &&
+              state.data.workspace?.id === data.workspace?.id
+            ) {
+              timer = setTimeout(connect, delay);
+            }
+          });
           return;
         }
         if (!stopped) {
@@ -295,7 +315,14 @@ export default function WorkspaceApp() {
   return (
     <div className={"workspace" + (ai ? " has-ai" : "")}>
       <aside className={"sidebar" + (menu ? " open" : "")}>
-        <a className="brand" href="/" aria-label="CoSpace 首页">
+        <a
+          className="brand"
+          href="/"
+          aria-label="CoSpace 首页"
+          onClick={(event) => {
+            if (!canLeave()) event.preventDefault();
+          }}
+        >
           <span className="brand-mark">
             <Aperture size={25} />
           </span>
@@ -383,6 +410,7 @@ export default function WorkspaceApp() {
             className="icon-button"
             aria-label="退出登录"
             onClick={async () => {
+              if (!canLeave()) return;
               await api("/logout", { method: "POST" });
               client.clear();
               window.location.reload();
@@ -532,7 +560,9 @@ export default function WorkspaceApp() {
               onAi={() => setAi({ mode: "schedule" })}
             />
           )}
-          {view === "budget" && <Budget readonly={readonly} />}
+          {view === "budget" && (
+            <Budget readonly={readonly} onLeaveGuard={onLeaveGuard} />
+          )}
         </div>
       </main>
       {ai && (

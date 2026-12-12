@@ -85,12 +85,16 @@ export function registerMobileDataRoutes(app: FastifyInstance) {
     { config: { mobileAuth: "allowed" } },
     async (req): Promise<RunDetail> => {
       const { id } = z.object({ id: z.uuid() }).parse(req.params);
+      // A timed-out mobile POST may still hold the run lock. Wait for its
+      // decision without locking the nullable side of the document join.
+      const lock = req.mobileTokenHash ? "FOR SHARE OF r" : "";
       const [run] = await workspaceSql<RunDetail>(
         req.workspaceId,
         `SELECT r.id,r.mode,r.status,r.output,r.proposal,r.error,r.result,r.sources,r.created_at,
            d.title AS "documentTitle"
          FROM runs r LEFT JOIN documents d ON d.id=COALESCE(r.proposal->>'documentId',r.sources->0->>'id') AND d.workspace_id=r.workspace_id
-         WHERE r.id=$1 AND r.user_id=$2 AND (NOT $3::boolean OR (${actionItemRun})) AND r.workspace_id=$4`,
+         WHERE r.id=$1 AND r.user_id=$2 AND (NOT $3::boolean OR (${actionItemRun})) AND r.workspace_id=$4
+         ${lock}`,
         [id, member(req).id, !!req.mobileTokenHash, req.workspaceId],
       );
       return run ?? fail("操作不存在", 404);

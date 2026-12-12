@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { setTimeout } from "node:timers/promises";
 import pg from "pg";
 import { randomBytes } from "node:crypto";
+import { pilotTestEnvironment } from "./pilot-test-env.mjs";
 
 const databaseUrl = process.env.COSPACE_PILOT_TEST_DATABASE_URL;
 const caddy = process.env.COSPACE_PILOT_TEST_CADDY;
@@ -102,18 +103,13 @@ const providerOrigin = `http://127.0.0.1:${await listen(provider)}`;
 const webOrigin = `http://127.0.0.1:${web}`;
 const origin = caddy ? `https://127.0.0.1:${https}` : webOrigin;
 const env = {
-  ...process.env,
+  ...pilotTestEnvironment(process.env, providerOrigin),
   DATABASE_URL: databaseUrl,
   APP_ORIGIN: origin,
   COSPACE_MODE: "pilot",
   COSPACE_WEB_PORT: String(web),
   COSPACE_API_PORT: String(api),
   COSPACE_COLLAB_PORT: String(collab),
-  COSPACE_EMAIL_API_URL: providerOrigin + "/emails",
-  COSPACE_EMAIL_API_KEY: "local-test-mail",
-  COSPACE_EMAIL_FROM: "CoSpace <noreply@example.test>",
-  OLLAMA_URL: process.env.COSPACE_PILOT_TEST_OLLAMA_URL || providerOrigin,
-  OLLAMA_MODEL: process.env.COSPACE_PILOT_TEST_OLLAMA_MODEL || "qwen3:14b",
   COSPACE_PILOT_TEST_ORIGIN: origin,
   COSPACE_PILOT_TEST_MAIL_ORIGIN: providerOrigin,
   NEXT_TELEMETRY_DISABLED: "1",

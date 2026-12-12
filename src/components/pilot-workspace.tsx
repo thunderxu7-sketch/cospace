@@ -2,7 +2,8 @@
 
 import dynamic from "next/dynamic";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLeaveGuard } from "@/lib/use-leave-guard";
 import {
   Aperture,
   CheckCheck,
@@ -53,7 +54,7 @@ const firstDocumentSteps = [
 type Invitation = {
   id: string;
   email: string;
-  role: string;
+  role: keyof typeof roleNames;
   expires_at: string;
 };
 
@@ -72,7 +73,8 @@ export default function PilotWorkspace({
     return sections.find(({ id }) => id === tab)?.id ?? "documents";
   });
   const inviteEmail = useRef<HTMLInputElement>(null);
-  const [id, setId] = useState("");
+  const { canLeave, onLeaveGuard } = useLeaveGuard();
+  const [id, setId] = useState(data.documents[0]?.id);
   const [review, setReview] = useState<{
     document: DocMeta;
     context: DocContext;
@@ -86,6 +88,12 @@ export default function PilotWorkspace({
   const [error, setError] = useState("");
   const document =
     data.documents.find((item) => item.id === id) ?? data.documents[0];
+  // Keep the active editor even if a collaborator adds a document
+  // that sorts before it. This also covers an initially empty workspace.
+  const selectedId = document?.id;
+  useEffect(() => {
+    if (selectedId && !id) setId(selectedId);
+  }, [selectedId, id]);
   const readonly = data.user.role === "viewer";
   const owner = data.user.role === "owner";
   const workspaceId = data.workspace.id;
@@ -97,6 +105,7 @@ export default function PilotWorkspace({
 
   const refresh = () => client.invalidateQueries({ queryKey: ["workspace"] });
   function openSection(tab: typeof view) {
+    if (tab !== view && !canLeave()) return;
     const url = new URL(window.location.href);
     if (tab === "documents") url.searchParams.delete("view");
     else url.searchParams.set("view", tab);
@@ -125,6 +134,7 @@ export default function PilotWorkspace({
     event.preventDefault();
     if (!documentForm) return;
     const { id: targetId, title } = documentForm;
+    if (!targetId && !canLeave()) return;
     void act(async () => {
       const saved = await api<DocMeta>(
         targetId ? "/documents/" + targetId : "/documents",
@@ -135,7 +145,7 @@ export default function PilotWorkspace({
         },
       );
       await refresh();
-      setId(saved.id);
+      if (!targetId && canLeave()) setId(saved.id);
       if (!targetId) setReview(null);
       setDocumentForm(null);
     });
@@ -197,7 +207,14 @@ export default function PilotWorkspace({
   return (
     <div className={"workspace pilot-workspace" + (review ? " has-ai" : "")}>
       <aside className="pilot-sidebar">
-        <a className="brand" href="/" aria-label="CoSpace 首页">
+        <a
+          className="brand"
+          href="/"
+          aria-label="CoSpace 首页"
+          onClick={(event) => {
+            if (!canLeave()) event.preventDefault();
+          }}
+        >
           <span className="brand-mark" aria-hidden="true">
             <Aperture size={22} />
           </span>
@@ -212,6 +229,7 @@ export default function PilotWorkspace({
               disabled={busy}
               onChange={(event) => {
                 const target = event.target.value;
+                if (!canLeave()) return;
                 void act(async () => {
                   await api(`/workspaces/${target}/switch`, {
                     method: "POST",
@@ -253,13 +271,14 @@ export default function PilotWorkspace({
             className="icon-button"
             aria-label="退出登录"
             title="退出登录"
-            onClick={() =>
+            onClick={() => {
+              if (!canLeave()) return;
               void act(async () => {
                 await api("/logout", { method: "POST" });
                 client.clear();
                 window.location.reload();
-              })
-            }
+              });
+            }}
           >
             <LogOut size={17} aria-hidden="true" />
           </button>
@@ -291,6 +310,7 @@ export default function PilotWorkspace({
                         aria-label="打开文档"
                         value={document.id}
                         onChange={(event) => {
+                          if (!canLeave()) return;
                           setId(event.target.value);
                           setReview(null);
                           setDocumentForm(null);
@@ -336,6 +356,7 @@ export default function PilotWorkspace({
                   user={data.user}
                   pilot
                   workspaceId={workspaceId}
+                  onLeaveGuard={onLeaveGuard}
                   onAi={(context) => setReview({ document, context })}
                 />
               ) : (
@@ -422,6 +443,7 @@ export default function PilotWorkspace({
               key={workspaceId}
               workspaceId={workspaceId}
               readonly={readonly}
+              onLeaveGuard={onLeaveGuard}
             />
           )}
           {view === "members" && (
@@ -490,7 +512,9 @@ export default function PilotWorkspace({
                     <ul aria-label="待接受邀请">
                       {invitations.data.map((item) => (
                         <li key={item.id}>
-                          <span>{item.email} · 待接受</span>
+                          <span>
+                            {item.email} · {roleNames[item.role]} · 待接受
+                          </span>
                           <button
                             className="text-button"
                             disabled={busy}

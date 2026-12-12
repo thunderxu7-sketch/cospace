@@ -2,6 +2,7 @@ import { Server } from "@hocuspocus/server";
 import * as Y from "yjs";
 import { sql, workspaceSql } from "./db";
 import { digest, textFromXml } from "./domain";
+import { documentSnapshot } from "../packages/contracts/src/document-snapshot";
 import type { Operation } from "../src/lib/types";
 import { appOrigin, collabPort, demoWorkspace, pilot } from "./config";
 import { fail } from "./session";
@@ -95,6 +96,8 @@ export const collab = new Server({
   async onStoreDocument({ document, documentName, lastContext }) {
     const workspace = pilot ? lastContext.identity.workspace_id : demoWorkspace;
     const state = Buffer.from(Y.encodeStateAsUpdate(document));
+    // Capture both representations before the write can yield to another edit.
+    const savedHash = pilot ? digest(documentSnapshot(document)) : undefined;
     const [saved] = await workspaceSql(
       workspace,
       `UPDATE documents SET state=$2,updated_at=now(),
@@ -104,7 +107,7 @@ export const collab = new Server({
     );
     if (pilot && saved)
       document.broadcastStateless(
-        JSON.stringify({ savedHash: digest(state), revision: saved.revision }),
+        JSON.stringify({ savedHash, revision: saved.revision }),
       );
   },
 });
@@ -125,11 +128,19 @@ async function activeCollabSession(identity?: CollabIdentity) {
   return !!active;
 }
 
-export function closeDocumentConnections(workspaceId: string, userId: string) {
+export function closeDocumentConnections(
+  workspaceId: string,
+  userId: string,
+  sessionHash?: string,
+) {
   for (const document of collab.hocuspocus.documents.values()) {
     for (const connection of document.getConnections()) {
       const identity: CollabIdentity | undefined = connection.context.identity;
-      if (identity?.workspace_id === workspaceId && identity.id === userId)
+      if (
+        identity?.workspace_id === workspaceId &&
+        identity.id === userId &&
+        (sessionHash === undefined || identity.session_hash === sessionHash)
+      )
         connection.close();
     }
   }
@@ -163,7 +174,7 @@ export async function readSavedDoc(workspaceId: string, id: string) {
       text: textFromXml(root),
       blocks: root.toArray().map(textFromXml),
       hash: digest(root.toString()),
-      savedHash: digest(row.state ?? Y.encodeStateAsUpdate(doc)),
+      savedHash: digest(documentSnapshot(doc)),
       revision: Number(row.revision),
     };
   } finally {

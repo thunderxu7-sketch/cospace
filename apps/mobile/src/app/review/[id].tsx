@@ -22,7 +22,6 @@ import {
   StatusPill,
 } from "@/components/ui";
 import {
-  isUncertain,
   reviewKeys,
   taskKeys,
   useConnected,
@@ -30,10 +29,13 @@ import {
   useIdentity,
   useRefreshOnFocus,
 } from "@/core/queries";
+import {
+  canDismissAfterError,
+  checkPendingReview,
+  type ReviewAction,
+} from "@/core/review";
 import { useSession } from "@/core/session";
-import { ApiError, friendlyError } from "@/core/transport";
-
-type ReviewAction = "apply" | "reject";
+import { friendlyError } from "@/core/transport";
 
 const otherStatuses: Record<string, string> = {
   rejected: "已放弃建议",
@@ -66,8 +68,10 @@ export default function ReviewScreen() {
   const [notice, setNotice] = useState("");
   const [check, setCheck] = useState(0);
   const [checkError, setCheckError] = useState("");
+  const [retryReady, setRetryReady] = useState(false);
   const working = useRef(false);
-  const hasPending = !!id && id === account?.pendingReview?.id;
+  const pending = account?.pendingReview;
+  const hasPending = !!id && id === pending?.id;
   const detail = useQuery({
     queryKey: reviewKeys.detail(id),
     queryFn: ({ signal }) => call<RunDetail>(`/runs/${id}`, { signal }),
@@ -76,36 +80,39 @@ export default function ReviewScreen() {
   useRefreshOnFocus(detail.refetch, !hasPending && !posting);
 
   useEffect(() => {
+    setRetryReady(false);
     if (!id || !hasPending || posting || !foreground || !visible || !connected)
       return;
     const controller = new AbortController();
     void (async () => {
       setCheckError("");
       try {
-        const latest = await call<RunDetail>(`/runs/${id}`, {
-          signal: controller.signal,
-        });
-        if (controller.signal.aborted) return;
-        client.setQueryData(reviewKeys.detail(id), latest);
-        if (latest.status !== "ready") setShowSource(false);
-        setNotice(
-          latest.status === "ready"
-            ? "工作区尚未处理这份建议，你可以重新确认或放弃。"
-            : "",
+        const result = await checkPendingReview(
+          id,
+          controller.signal,
+          () => call<RunDetail>(`/runs/${id}`, { signal: controller.signal }),
+          (latest) => {
+            client.setQueryData(reviewKeys.detail(id), latest);
+            if (latest.status !== "ready") setShowSource(false);
+            if (latest.status === "applied")
+              void client.invalidateQueries({ queryKey: taskKeys.list });
+          },
+          clearReview,
         );
-        await clearReview(id);
-        void client.invalidateQueries({ queryKey: reviewKeys.list });
-        if (latest.status === "applied") {
-          void client.invalidateQueries({ queryKey: taskKeys.list });
+        if (result === "settled" || result === "missing") {
+          setNotice(result === "missing" ? "这份建议已经不可用。" : "");
+          void client.invalidateQueries({ queryKey: reviewKeys.list });
+        } else if (!controller.signal.aborted) {
+          setRetryReady(result === "ready");
+          setCheckError(
+            result === "ready"
+              ? "尚未收到最终结果。可以稍后重新核对，或重试原操作。"
+              : "尚未收到最终结果，请稍后重新核对。",
+          );
         }
       } catch (error) {
         if (controller.signal.aborted) return;
-        if (error instanceof ApiError && error.status === 404) {
-          await clearReview(id).catch(() => undefined);
-          setNotice("这份建议已经不可用。");
-        } else {
-          setCheckError(friendlyError(error));
-        }
+        setCheckError(friendlyError(error));
       }
     })();
     return () => controller.abort();
@@ -129,7 +136,8 @@ export default function ReviewScreen() {
     run?.status === "ready" &&
     proposed.length > 0 &&
     user?.role === "editor" &&
-    !hasPending;
+    (!hasPending || retryReady);
+  const retryAction = hasPending ? pending?.action : undefined;
   const anotherReviewPending = !!account?.pendingReview && !hasPending;
   const error =
     detail.isError && !hasPending ? friendlyError(detail.error) : "";
@@ -139,18 +147,20 @@ export default function ReviewScreen() {
       !run ||
       !canReview ||
       !connected ||
+      (retryAction && retryAction !== action) ||
       anotherReviewPending ||
       working.current
     )
       return;
     working.current = true;
+    setRetryReady(false);
     setPosting(action);
     setNotice("");
     setCheckError("");
     let persisted = false;
     try {
       await client.cancelQueries({ queryKey: reviewKeys.detail(id) });
-      await rememberReview(id);
+      await rememberReview(id, action, hasPending);
       persisted = true;
       const response = await call<ApplyRunResponse | { ok: true }>(
         `/runs/${id}/${action}`,
@@ -169,11 +179,7 @@ export default function ReviewScreen() {
       if (action === "apply")
         void client.invalidateQueries({ queryKey: taskKeys.list });
     } catch (error) {
-      if (
-        persisted &&
-        !isUncertain(error) &&
-        !(error instanceof ApiError && error.status === 409)
-      ) {
+      if (persisted && canDismissAfterError(error, hasPending)) {
         await clearReview(id).catch(() => undefined);
       }
       setNotice(friendlyError(error));
@@ -210,8 +216,12 @@ export default function ReviewScreen() {
           <>
             <Notice
               testID="review-pending"
-              title="正在核对结果"
-              message={checkError || "联网后，从工作区查询这次操作的结果。"}
+              title={checkError ? "结果待核对" : "正在核对结果"}
+              message={
+                connected
+                  ? checkError || "正在查询工作区的处理结果。"
+                  : "联网后将继续核对本次操作。"
+              }
             />
             {checkError && connected && (
               <Button
@@ -305,31 +315,39 @@ export default function ReviewScreen() {
       {canReview || posting ? (
         <View style={styles.actions}>
           <View style={[layout.wide, styles.actionButtons]}>
-            <Button
-              testID="apply-review"
-              label={`确认创建 ${proposed.length} 项任务`}
-              icon="check"
-              busy={posting === "apply"}
-              disabled={!connected || !!posting || anotherReviewPending}
-              onPress={() => void submit("apply")}
-            />
-            <Button
-              testID="reject-review"
-              label="放弃建议"
-              tone="danger"
-              busy={posting === "reject"}
-              disabled={!connected || !!posting || anotherReviewPending}
-              onPress={() =>
-                Alert.alert("放弃这份建议？", "这份建议会从待确认列表移除。", [
-                  { text: "返回", style: "cancel" },
-                  {
-                    text: "确认放弃",
-                    style: "destructive",
-                    onPress: () => void submit("reject"),
-                  },
-                ])
-              }
-            />
+            {retryAction !== "reject" && (
+              <Button
+                testID="apply-review"
+                label={`${retryAction ? "重试" : ""}确认创建 ${proposed.length} 项任务`}
+                icon="check"
+                busy={posting === "apply"}
+                disabled={!connected || !!posting || anotherReviewPending}
+                onPress={() => void submit("apply")}
+              />
+            )}
+            {retryAction !== "apply" && (
+              <Button
+                testID="reject-review"
+                label={retryAction ? "重试放弃建议" : "放弃建议"}
+                tone="danger"
+                busy={posting === "reject"}
+                disabled={!connected || !!posting || anotherReviewPending}
+                onPress={() =>
+                  Alert.alert(
+                    "放弃这份建议？",
+                    "这份建议会从待确认列表移除。",
+                    [
+                      { text: "返回", style: "cancel" },
+                      {
+                        text: "确认放弃",
+                        style: "destructive",
+                        onPress: () => void submit("reject"),
+                      },
+                    ],
+                  )
+                }
+              />
+            )}
             {anotherReviewPending && (
               <Text style={layout.small}>请先核对上一条操作的结果。</Text>
             )}

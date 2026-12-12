@@ -35,6 +35,13 @@ export class ConnectionError extends Error {
   }
 }
 
+export function isUncertain(error: unknown) {
+  return (
+    error instanceof ConnectionError ||
+    (error instanceof ApiError && error.status >= 500)
+  );
+}
+
 export function friendlyError(error: unknown) {
   return error instanceof Error ? error.message : "操作失败，请重试。";
 }

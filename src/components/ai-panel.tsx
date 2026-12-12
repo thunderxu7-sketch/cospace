@@ -14,7 +14,8 @@ import {
   RotateCcw,
 } from "lucide-react";
 import { api, ApiError, readJsonBody, readStream } from "@/lib/api";
-import type { DocContext, Member, Operation, Run } from "@/lib/types";
+import { readHistoryRun, type HistorySource } from "@/lib/ai-history";
+import type { DocContext, Member, Run } from "@/lib/types";
 import type { ActionItem, RunDetail } from "@cospace/contracts";
 const modes = {
   summary: "整理讨论",
@@ -29,6 +30,23 @@ const decisions = {
 };
 type Decision = keyof typeof decisions;
 type ReviewItem = ActionItem & { selected: boolean };
+type PanelRun = Pick<
+  Run,
+  "id" | "mode" | "status" | "output" | "proposal" | "sources"
+> & {
+  historySource?: HistorySource;
+  documentId?: string;
+};
+function draft(mode: string): PanelRun {
+  return {
+    id: "",
+    mode,
+    status: "idle",
+    output: "",
+    proposal: null,
+    sources: [],
+  };
+}
 const finishedDecisions = new Set(
   Object.values(decisions).map(({ status }) => status),
 );
@@ -53,19 +71,26 @@ export default function AiPanel({
   onClose: () => void;
   onApplied: (mode: string) => void;
 }) {
-  const [mode, setMode] = useState(initialMode);
+  const [run, setRun] = useState(() => draft(initialMode));
+  const { mode, output, status, id, proposal, sources, historySource } = run;
+  const [selectionDocumentId] = useState(documentId);
   const [prompt, setPrompt] = useState("");
-  const [output, setOutput] = useState("");
-  const [status, setStatus] = useState("idle");
   const [error, setError] = useState("");
-  const [id, setId] = useState("");
-  const [proposal, setProposal] = useState<Operation | null>(null);
   const [edits, setEdits] = useState<Record<number, Partial<ReviewItem>>>({});
-  const [sources, setSources] = useState<{ id: string; text: string }[]>([]);
   const [history, setHistory] = useState<Run[] | null>(null);
   const [decision, setDecision] = useState<Decision | null>(null);
   const controller = useRef<AbortController | null>(null);
   useEffect(() => () => controller.current?.abort(), []);
+  const generating = status === "running" && !historySource;
+  const targetId =
+    run.documentId ?? (mode === "rewrite" ? selectionDocumentId : documentId);
+  const documentTitle = historySource
+    ? historySource.title
+    : (pilotReview?.title ??
+      (targetId === "notes" ? "团队随手记" : "CoSpace 1.0 发布方案"));
+  const selectedText = historySource
+    ? historySource.selectedText
+    : context?.selectedText;
   const hasActionItems = proposal?.type === "create_tasks";
   const reviewed = (proposal?.tasks ?? []).map((item, index) => ({
     ...item,
@@ -75,6 +100,36 @@ export default function AiPanel({
   }));
   function editItem(index: number, value: Partial<ReviewItem>) {
     setEdits((all) => ({ ...all, [index]: { ...all[index], ...value } }));
+  }
+  function setStatus(status: string) {
+    setRun((current) => ({ ...current, status }));
+  }
+  function reset(next: PanelRun) {
+    controller.current?.abort();
+    controller.current = null;
+    setRun(next);
+    setError("");
+    setHistory(null);
+    setEdits({});
+  }
+  async function openRun(item: Run) {
+    reset({ ...draft(item.mode), status: "loading", historySource: {} });
+    const request = new AbortController();
+    controller.current = request;
+    try {
+      const saved = await readHistoryRun(item.id, workspaceId, request.signal);
+      if (request.signal.aborted) return;
+      setRun(saved);
+      setError(saved.error || "");
+    } catch {
+      if (request.signal.aborted) return;
+      setRun({
+        ...item,
+        historySource: { issue: "无法核对运行记录，请重新打开后再试。" },
+      });
+    } finally {
+      if (controller.current === request) controller.current = null;
+    }
   }
   useEffect(() => {
     if (
@@ -98,6 +153,7 @@ export default function AiPanel({
         .then((run) => {
           if (
             !request.signal.aborted &&
+            run.id === id &&
             finishedDecisions.has(run.status) &&
             run.status !== status
           ) {
@@ -107,7 +163,7 @@ export default function AiPanel({
         })
         .catch(() => {});
     }
-    refreshStatus();
+    if (!historySource) refreshStatus();
     window.addEventListener("focus", refreshStatus);
     document.addEventListener("visibilitychange", refreshStatus);
     return () => {
@@ -115,9 +171,10 @@ export default function AiPanel({
       window.removeEventListener("focus", refreshStatus);
       document.removeEventListener("visibilitychange", refreshStatus);
     };
-  }, [id, hasActionItems, status, decision, workspaceId]);
+  }, [id, hasActionItems, status, decision, workspaceId, historySource]);
 
   async function decide(action: Decision) {
+    if (action === "apply" && historySource?.issue) return;
     setDecision(action);
     setError("");
     try {
@@ -159,14 +216,11 @@ export default function AiPanel({
   }
 
   async function generate() {
+    if (historySource || targetId !== documentId) return;
     setError("");
-    setOutput("");
-    setId("");
-    setSources([]);
-    setProposal(null);
     setEdits({});
     setHistory(null);
-    setStatus("running");
+    setRun({ ...draft(mode), status: "running", documentId: targetId });
     const abort = new AbortController();
     controller.current = abort;
     let terminal = false;
@@ -199,16 +253,26 @@ export default function AiPanel({
         );
       }
       for await (const event of readStream(response.body)) {
+        if (controller.current !== abort) return;
         if (event.type === "start") {
-          setId(event.id);
-          setSources(event.sources);
+          setRun((current) => ({
+            ...current,
+            id: event.id,
+            sources: event.sources,
+          }));
         }
         if (event.type === "delta") {
-          setOutput((s) => s + event.text);
+          setRun((current) => ({
+            ...current,
+            output: current.output + event.text,
+          }));
         }
         if (event.type === "proposal") {
-          setProposal(event.proposal);
-          setStatus("ready");
+          setRun((current) => ({
+            ...current,
+            proposal: event.proposal,
+            status: "ready",
+          }));
           terminal = true;
         }
         if (event.type === "error") {
@@ -219,6 +283,7 @@ export default function AiPanel({
       }
       if (!terminal) throw new Error("连接中断，未收到完整建议，请重试。");
     } catch (e) {
+      if (controller.current !== abort) return;
       setStatus(abort.signal.aborted ? "cancelled" : "failed");
       setError(
         abort.signal.aborted
@@ -226,10 +291,11 @@ export default function AiPanel({
           : (e as Error).message,
       );
     } finally {
-      controller.current = null;
+      if (controller.current === abort) controller.current = null;
     }
   }
   const structured = mode === "tasks" || mode === "schedule";
+  const preview = proposal?.text ?? output;
   return (
     <aside className="ai-panel">
       <header>
@@ -250,75 +316,96 @@ export default function AiPanel({
       </header>
       <div className="ai-panel-body">
         <div className="ai-context">
-          <span className="eyebrow">当前上下文</span>
+          <span className="eyebrow">
+            {historySource ? "历史建议来源" : "当前上下文"}
+          </span>
           <p>
             <FileText size={14} />
-            {pilotReview
-              ? pilotReview.title
+            {status === "loading"
+              ? "正在核对来源…"
               : mode === "summary"
                 ? "发布讨论 · 最近 20 条消息"
                 : mode === "schedule"
                   ? "团队行动项 · 未完成任务"
-                  : documentId === "notes"
-                    ? "团队随手记"
-                    : "CoSpace 1.0 发布方案"}
+                  : (documentTitle ?? "来源文档未核实")}
           </p>
+          {historySource && proposal?.documentRevision !== undefined && (
+            <small>生成时版本 {proposal.documentRevision}</small>
+          )}
         </div>
-        <h3>想从哪里开始？</h3>
-        <div className="ai-modes">
-          {Object.entries(modes)
-            .filter(([key]) => !pilotReview || key === "tasks")
-            .filter(([key]) => key !== "rewrite" || context?.selectedText)
-            .map(([key, label]) => (
-              <button
-                key={key}
-                className={mode === key ? "active" : ""}
-                disabled={status === "running" || !!decision}
-                onClick={() => {
-                  setMode(key);
-                  setStatus("idle");
-                  setProposal(null);
-                  setSources([]);
-                  setOutput("");
-                  setError("");
-                }}
-              >
-                {label}
-              </button>
-            ))}
-        </div>
-        {context?.selectedText && mode === "rewrite" && (
-          <blockquote className="ai-selection">
-            {context.selectedText}
+        {historySource ? (
+          <button
+            className="text-button"
+            disabled={!!decision}
+            onClick={() => reset(draft(initialMode))}
+          >
+            返回当前上下文
+          </button>
+        ) : (
+          <>
+            <h3>想从哪里开始？</h3>
+            <div className="ai-modes">
+              {Object.entries(modes)
+                .filter(([key]) => !pilotReview || key === "tasks")
+                .filter(([key]) => key !== "rewrite" || context?.selectedText)
+                .map(([key, label]) => (
+                  <button
+                    key={key}
+                    className={mode === key ? "active" : ""}
+                    disabled={generating || !!decision}
+                    onClick={() => reset(draft(key))}
+                  >
+                    {label}
+                  </button>
+                ))}
+            </div>
+          </>
+        )}
+        {selectedText && mode === "rewrite" && (
+          <blockquote
+            className="ai-selection"
+            style={{ whiteSpace: "pre-wrap" }}
+          >
+            {selectedText}
           </blockquote>
         )}
-        <label className="ai-prompt-label">
-          补充你的要求
-          <textarea
-            value={prompt}
-            onChange={(e) => setPrompt(e.target.value)}
-            aria-label="AI 补充要求"
-            placeholder={
-              mode === "summary"
-                ? "例如：突出已确认的决定与待讨论问题"
-                : mode === "schedule"
-                  ? "例如：给任务留出检查和反馈时间"
-                  : "例如：保持简洁，给出清晰的下一步"
-            }
-            rows={3}
-            maxLength={2000}
-          />
-        </label>
-        <button
-          className="primary ai-generate"
-          disabled={readonly || status === "running" || !!decision}
-          onClick={generate}
-        >
-          <Sparkles size={15} />
-          生成{modes[mode as keyof typeof modes]}
-        </button>
-        <div className="ai-explain">建议会先展示，确认后才写入工作区。</div>
-        {status === "running" && (
+        {!historySource && (
+          <>
+            <label className="ai-prompt-label">
+              补充你的要求
+              <textarea
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                aria-label="AI 补充要求"
+                placeholder={
+                  mode === "summary"
+                    ? "例如：突出已确认的决定与待讨论问题"
+                    : mode === "schedule"
+                      ? "例如：给任务留出检查和反馈时间"
+                      : "例如：保持简洁，给出清晰的下一步"
+                }
+                rows={3}
+                maxLength={2000}
+              />
+            </label>
+            <button
+              className="primary ai-generate"
+              disabled={
+                readonly || generating || !!decision || targetId !== documentId
+              }
+              onClick={generate}
+            >
+              <Sparkles size={15} />
+              生成{modes[mode as keyof typeof modes]}
+            </button>
+            <div className="ai-explain">
+              {targetId !== documentId
+                ? "文档已切换，请从目标文档重新打开 AI 工作流。"
+                : "建议会先展示，确认后才写入工作区。"}
+            </div>
+          </>
+        )}
+        {generating && (
           <div className="ai-progress" role="status">
             <LoaderCircle className="spinning" size={17} />
             <span>{structured ? "正在整理可执行操作…" : "正在生成建议…"}</span>
@@ -331,20 +418,25 @@ export default function AiPanel({
             </button>
           </div>
         )}
+        {historySource?.issue && (
+          <div className="ai-error" role="alert">
+            {historySource.issue}
+          </div>
+        )}
         {error && (
           <div className="ai-error" role="alert">
             {error}
           </div>
         )}
-        {output && !structured && (
+        {preview && !structured && (
           <section className="ai-output">
             <div className="eyebrow">
               {status === "ready" ? "修改预览" : "生成内容"}
             </div>
-            <p>{output}</p>
+            <p>{preview}</p>
           </section>
         )}
-        {structured && status === "running" && (
+        {structured && generating && (
           <div className="stream-counter">
             正在接收模型输出 · {output.length} 字符
           </div>
@@ -472,18 +564,27 @@ export default function AiPanel({
                 </div>
               </div>
             ))}
-            {["append_document", "replace_paragraph"].includes(
-              proposal.type,
-            ) && (
+            {documentTitle && proposal.type === "append_document" && (
               <p>
-                {proposal.type === "append_document"
-                  ? `追加到《${proposal.documentId === "notes" ? "团队随手记" : "CoSpace 1.0 发布方案"}》末尾。`
-                  : "替换所选段落，其他段落保持原样。"}
-                应用前会检查文档是否发生变化。
+                追加到《{documentTitle}》末尾。应用前会检查文档是否发生变化。
               </p>
             )}
+            {documentTitle &&
+              proposal.type === "replace_paragraph" &&
+              proposal.blockIndex !== undefined && (
+                <p>
+                  替换《{documentTitle}》的第 {proposal.blockIndex + 1} 段。
+                  应用前会检查文档是否发生变化。
+                </p>
+              )}
             {status === "ready" && (
               <>
+                {hasActionItems &&
+                  historySource?.title &&
+                  !historySource.issue &&
+                  sources.length > 0 && (
+                    <p>将根据《{historySource.title}》的快照创建团队任务。</p>
+                  )}
                 {hasActionItems && !pilotReview && (
                   <p className="ai-explain">
                     已连接的手机也可以审阅这批行动项。
@@ -494,6 +595,7 @@ export default function AiPanel({
                   disabled={
                     readonly ||
                     !!decision ||
+                    !!historySource?.issue ||
                     (!!pilotReview &&
                       (!reviewed.some((task) => task.selected) ||
                         reviewed.some(
@@ -553,15 +655,13 @@ export default function AiPanel({
               <div key={s.id}>
                 <strong>
                   [{i + 1}]{" "}
-                  {pilotReview
-                    ? "来源文档快照"
-                    : s.id === "launch"
-                      ? "发布方案"
-                      : s.id === "notes"
-                        ? "团队随手记"
-                        : mode === "schedule"
-                          ? "任务快照"
-                          : "团队消息"}
+                  {mode === "schedule"
+                    ? "任务快照"
+                    : mode === "summary"
+                      ? "团队消息"
+                      : documentTitle
+                        ? `《${documentTitle}》来源文档快照`
+                        : "来源文档快照（未核实）"}
                 </strong>
                 <p>{s.text}</p>
               </div>
@@ -570,10 +670,12 @@ export default function AiPanel({
         )}
         <button
           className="history-button"
-          disabled={status === "running" || !!decision}
+          disabled={generating || !!decision}
           onClick={async () => {
             try {
-              setHistory(await api("/runs", { workspaceId }));
+              setHistory(
+                await api("/runs", { workspaceId, cache: "no-store" }),
+              );
             } catch (e) {
               setError((e as Error).message);
             }
@@ -589,18 +691,8 @@ export default function AiPanel({
             {history.map((run) => (
               <button
                 key={run.id}
-                disabled={status === "running" || !!decision}
-                onClick={() => {
-                  setId(run.id);
-                  setMode(run.mode);
-                  setOutput(run.output);
-                  setProposal(run.proposal);
-                  setEdits({});
-                  setStatus(run.status);
-                  setSources(run.sources);
-                  setError(run.error || "");
-                  setHistory(null);
-                }}
+                disabled={generating || !!decision}
+                onClick={() => void openRun(run)}
               >
                 <span>
                   {modes[run.mode as keyof typeof modes]}

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   createUniver,
   LocaleType,
@@ -76,23 +76,62 @@ async function finishCell(book: Workbook) {
 export default function Budget({
   readonly,
   workspaceId,
+  onLeaveGuard,
 }: {
   readonly: boolean;
   workspaceId?: string;
+  onLeaveGuard?: (guard: (() => boolean) | null) => void;
 }) {
   const container = useRef<HTMLDivElement>(null);
   const workbook = useRef<Workbook | null>(null);
+  const editable = useRef(!readonly);
   const formula = useRef<ReturnType<Spreadsheet["getFormula"]> | null>(null);
   const [version, setVersion] = useState(0);
   const [error, setError] = useState("");
   const [saved, setSaved] = useState("");
   const [reload, setReload] = useState(0);
-  const [busy, setBusy] = useState(false);
+  const [saveState, setSaveState] = useState<"idle" | "saving" | "failed">(
+    "idle",
+  );
+  const busy = saveState === "saving";
+
+  useLayoutEffect(() => {
+    function beforeUnload(event: BeforeUnloadEvent) {
+      event.preventDefault();
+      event.returnValue = true;
+    }
+    if (saveState !== "idle")
+      window.addEventListener("beforeunload", beforeUnload);
+    onLeaveGuard?.(() => {
+      if (saveState === "saving") return false;
+      if (saveState === "idle") return true;
+      if (
+        !window.confirm(
+          "预算尚未保存。离开将丢弃本地修改，如需保留请先导出副本。确认离开？",
+        )
+      )
+        return false;
+      // A confirmed workspace switch or sign-out also reloads the page.
+      window.removeEventListener("beforeunload", beforeUnload);
+      return true;
+    });
+    return () => {
+      onLeaveGuard?.(null);
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
+  }, [onLeaveGuard, saveState]);
+
+  useLayoutEffect(() => {
+    editable.current = !readonly;
+    workbook.current?.setEditable(!readonly);
+  }, [readonly]);
+
   useEffect(() => {
     let stop = false;
     let dispose: (() => void) | undefined;
     const loading = new AbortController();
     setVersion(0);
+    setSaveState("idle");
     setError("");
     setSaved("");
     const showError = (cause: Error) => {
@@ -115,7 +154,7 @@ export default function Budget({
         const book = univerAPI.createWorkbook(
           data.snapshot ?? initialBudget(!!workspaceId),
         );
-        book.setEditable(!readonly);
+        book.setEditable(editable.current);
         workbook.current = book;
         async function syncTheme() {
           if ((root.dataset.theme === "dark") === univerAPI.isDarkMode())
@@ -146,7 +185,7 @@ export default function Budget({
       workbook.current = null;
       formula.current = null;
     };
-  }, [readonly, reload, workspaceId]);
+  }, [reload, workspaceId]);
   async function snapshot() {
     const book = workbook.current;
     if (!book) throw new Error("预算表正在载入。");
@@ -207,8 +246,9 @@ export default function Budget({
             className="primary"
             disabled={readonly || busy || !version}
             onClick={async () => {
-              setBusy(true);
+              setSaveState("saving");
               setError("");
+              setSaved("");
               try {
                 const result = await api<{ version: number }>("/budget", {
                   method: "PUT",
@@ -220,10 +260,10 @@ export default function Budget({
                 });
                 setVersion(result.version);
                 setSaved("已保存 " + new Date().toLocaleTimeString("zh-CN"));
+                setSaveState("idle");
               } catch (e) {
-                setError((e as Error).message);
-              } finally {
-                setBusy(false);
+                setSaveState("failed");
+                setError(e instanceof Error ? e.message : "预算保存失败。");
               }
             }}
           >
@@ -237,14 +277,20 @@ export default function Budget({
         {readonly
           ? "当前为只读模式。"
           : "修改后点击保存；其他成员已保存新版本时会提示冲突。"}
-        <span>{saved || "当前版本 " + (version || "…")}</span>
+        <span role="status">
+          {busy
+            ? "请等待保存完成后再离开"
+            : saveState === "failed"
+              ? "尚未保存，可导出副本"
+              : saved || "当前版本 " + (version || "…")}
+        </span>
       </div>
       {error && (
         <div className="inline-error" role="alert">
           {error}
         </div>
       )}
-      <div className="univer-container" ref={container} />
+      <div className="univer-container" ref={container} inert={busy} />
     </section>
   );
 }

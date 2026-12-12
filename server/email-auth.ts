@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import type { PoolClient } from "pg";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { appOrigin, demoWorkspace, pilot } from "./config";
 import { pool, sql } from "./db";
@@ -30,8 +30,20 @@ const anonymous = {
   config: { publicAuth: true, rateLimit: { max: 10, timeWindow: "1 minute" } },
 };
 
-async function transaction<T>(use: (db: PoolClient) => Promise<T>) {
-  const db = await pool.connect();
+// Older workspaces may have several links for the same invitation. Only the
+// last issued one can be used, even after it expires or is revoked or redeemed.
+const usableLink = `l.used_at IS NULL AND l.revoked_at IS NULL AND l.expires_at>clock_timestamp()
+  AND (l.purpose='login' OR NOT EXISTS (
+    SELECT 1 FROM email_links newer
+    WHERE newer.workspace_id=l.workspace_id AND newer.email=l.email AND newer.purpose='invite'
+      AND (newer.created_at,newer.id) > (l.created_at,l.id)
+  ))`;
+
+async function transaction<T>(
+  database: Pool,
+  use: (db: PoolClient) => Promise<T>,
+) {
+  const db = await database.connect();
   try {
     await db.query("BEGIN");
     const result = await use(db);
@@ -49,6 +61,21 @@ async function lockWorkspace(db: PoolClient, id: string) {
   await db.query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE", [id]);
 }
 
+// Called under the workspace lock. Retire legacy copies together, without
+// invalidating login links or invitations to other workspaces.
+async function revokeInvitations(
+  db: PoolClient,
+  workspaceId: string,
+  email: string,
+) {
+  await db.query(
+    `UPDATE email_links SET revoked_at=statement_timestamp()
+     WHERE workspace_id=$1 AND email=$2 AND purpose='invite'
+       AND used_at IS NULL AND revoked_at IS NULL`,
+    [workspaceId, email],
+  );
+}
+
 async function issueLink(
   db: PoolClient,
   workspaceId: string,
@@ -59,8 +86,8 @@ async function issueLink(
   const id = randomUUID();
   const token = randomBytes(32).toString("base64url");
   await db.query(
-    `INSERT INTO email_links (id,token_hash,workspace_id,email,purpose,role,expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,now()+$7::interval)`,
+    `INSERT INTO email_links (id,token_hash,workspace_id,email,purpose,role,created_at,expires_at)
+     VALUES ($1,$2,$3,$4,$5,$6,statement_timestamp(),statement_timestamp()+$7::interval)`,
     [
       id,
       digest(token),
@@ -92,7 +119,7 @@ async function sendLink(
     });
   } catch {
     await sql(
-      "UPDATE email_links SET revoked_at=now() WHERE id=$1 AND used_at IS NULL",
+      "UPDATE email_links SET revoked_at=now() WHERE id=$1 AND used_at IS NULL AND revoked_at IS NULL",
       [link.id],
     );
     fail("邮件服务暂时无法发送，请稍后重试。", 503);
@@ -105,7 +132,7 @@ export async function bootstrapWorkspace(rawName: string, rawEmail: string) {
   const config = emailConfig();
   const name = nameField.parse(rawName);
   const email = emailAddress.parse(rawEmail);
-  const { workspaceId, link } = await transaction(async (db) => {
+  const { workspaceId, link } = await transaction(pool, async (db) => {
     // A repeated bootstrap can reissue an unclaimed owner invitation.
     await db.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
       "bootstrap:" + name,
@@ -145,6 +172,78 @@ export async function bootstrapWorkspace(rawName: string, rawEmail: string) {
   return workspaceId;
 }
 
+export async function redeemEmailLink(
+  database: Pool,
+  body: unknown,
+  previousSession?: string,
+) {
+  const input = z
+    .strictObject({
+      token: linkToken,
+      purpose: z.enum(["invite", "login"]),
+      name: nameField.optional(),
+    })
+    .parse(body);
+  return transaction(database, async (db) => {
+    const hash = digest(input.token);
+    const unusable = () => fail("此链接无效、已使用或已过期。", 401);
+    const {
+      rows: [target],
+    } = await db.query<{ workspace_id: string }>(
+      "SELECT workspace_id FROM email_links WHERE token_hash=$1 AND purpose=$2",
+      [hash, input.purpose],
+    );
+    if (!target) return unusable();
+    await lockWorkspace(db, target.workspace_id);
+    const {
+      rows: [link],
+    } = await db.query<EmailLink>(
+      `UPDATE email_links l SET used_at=statement_timestamp()
+       WHERE token_hash=$1 AND purpose=$2 AND ${usableLink}
+       RETURNING id,workspace_id,email,purpose,role`,
+      [hash, input.purpose],
+    );
+    if (!link) return unusable();
+
+    let {
+      rows: [user],
+    } = await db.query<{ id: string }>("SELECT id FROM users WHERE email=$1", [
+      link.email,
+    ]);
+    if (link.purpose === "invite") {
+      if (!user && !input.name) fail("请填写显示名称");
+      if (!user) {
+        ({
+          rows: [user],
+        } = await db.query<{ id: string }>(
+          `INSERT INTO users(id,email,name,color,role) VALUES($1,$2,$3,'#327660','viewer')
+           ON CONFLICT(email) DO UPDATE SET email=EXCLUDED.email RETURNING id`,
+          [randomUUID(), link.email, input.name],
+        ));
+      }
+      const { rowCount: joined } = await db.query(
+        `INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,$3)
+         ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=EXCLUDED.role,revoked_at=NULL
+         WHERE workspace_members.revoked_at IS NOT NULL`,
+        [link.workspace_id, user.id, link.role],
+      );
+      if (!joined) return unusable();
+      await revokeInvitations(db, link.workspace_id, link.email);
+    }
+    if (!user) return unusable();
+    const { rowCount } = await db.query(
+      "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND revoked_at IS NULL",
+      [link.workspace_id, user.id],
+    );
+    if (!rowCount) return unusable();
+    if (previousSession)
+      await db.query("DELETE FROM sessions WHERE token=$1", [
+        digest(previousSession),
+      ]);
+    return newSession(db, user.id, link.workspace_id);
+  });
+}
+
 export function registerEmailAuth(
   app: FastifyInstance,
   closeMemberConnections: (workspaceId: string, userId: string) => void,
@@ -167,7 +266,7 @@ export function registerEmailAuth(
     );
     if (workspace) {
       try {
-        const link = await transaction((db) =>
+        const link = await transaction(pool, (db) =>
           issueLink(db, workspace.workspace_id, email, "login", null),
         );
         await sendLink(link, config);
@@ -183,70 +282,7 @@ export function registerEmailAuth(
   });
 
   app.post("/api/auth/redeem", anonymous, async (req, reply) => {
-    const input = z
-      .strictObject({
-        token: linkToken,
-        purpose: z.enum(["invite", "login"]),
-        name: nameField.optional(),
-      })
-      .parse(req.body);
-    const token = await transaction(async (db) => {
-      const hash = digest(input.token);
-      const unusable = () => fail("此链接无效、已使用或已过期。", 401);
-      const {
-        rows: [target],
-      } = await db.query<{ workspace_id: string }>(
-        "SELECT workspace_id FROM email_links WHERE token_hash=$1 AND purpose=$2",
-        [hash, input.purpose],
-      );
-      if (!target) return unusable();
-      await lockWorkspace(db, target.workspace_id);
-      const {
-        rows: [link],
-      } = await db.query<EmailLink>(
-        `UPDATE email_links SET used_at=now()
-         WHERE token_hash=$1 AND purpose=$2 AND used_at IS NULL AND revoked_at IS NULL AND expires_at>now()
-         RETURNING id,workspace_id,email,purpose,role`,
-        [hash, input.purpose],
-      );
-      if (!link) return unusable();
-
-      let {
-        rows: [user],
-      } = await db.query<{ id: string }>(
-        "SELECT id FROM users WHERE email=$1",
-        [link.email],
-      );
-      if (link.purpose === "invite") {
-        if (!user && !input.name) fail("请填写显示名称");
-        if (!user) {
-          ({
-            rows: [user],
-          } = await db.query<{ id: string }>(
-            `INSERT INTO users(id,email,name,color,role) VALUES($1,$2,$3,'#327660','viewer')
-             ON CONFLICT(email) DO UPDATE SET email=EXCLUDED.email RETURNING id`,
-            [randomUUID(), link.email, input.name],
-          ));
-        }
-        await db.query(
-          `INSERT INTO workspace_members(workspace_id,user_id,role) VALUES($1,$2,$3)
-           ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=EXCLUDED.role,revoked_at=NULL
-           WHERE workspace_members.revoked_at IS NOT NULL`,
-          [link.workspace_id, user.id, link.role],
-        );
-      }
-      if (!user) return unusable();
-      const { rowCount } = await db.query(
-        "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND revoked_at IS NULL",
-        [link.workspace_id, user.id],
-      );
-      if (!rowCount) return unusable();
-      if (req.cookies.cs_session)
-        await db.query("DELETE FROM sessions WHERE token=$1", [
-          digest(req.cookies.cs_session),
-        ]);
-      return newSession(db, user.id, link.workspace_id);
-    });
+    const token = await redeemEmailLink(pool, req.body, req.cookies.cs_session);
     setSession(reply, token);
     return { ok: true };
   });
@@ -254,15 +290,21 @@ export function registerEmailAuth(
   app.post("/api/workspaces/:id/switch", async (req, reply) => {
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
     const user = member(req);
-    const token = await transaction(async (db) => {
+    const token = await transaction(pool, async (db) => {
       const { rowCount } = await db.query(
         "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND revoked_at IS NULL FOR SHARE",
         [id, user.id],
       );
       if (!rowCount) fail("工作区不存在", 404);
-      await db.query("DELETE FROM sessions WHERE token=$1", [
-        digest(req.cookies.cs_session!),
-      ]);
+      // now() is frozen at BEGIN and either row lock can outlast the session.
+      const {
+        rows: [consumed],
+      } = await db.query<{ valid: boolean }>(
+        `DELETE FROM sessions WHERE token=$1 AND user_id=$2 AND workspace_id=$3
+         RETURNING expires_at>clock_timestamp() AS valid`,
+        [digest(req.cookies.cs_session!), user.id, req.workspaceId],
+      );
+      if (!consumed?.valid) fail("请先登录", 401);
       return newSession(db, user.id, id);
     });
     setSession(reply, token);
@@ -282,7 +324,7 @@ export function registerEmailAuth(
       if (member(req).role !== "owner")
         fail("只有工作区管理员可以邀请成员", 403);
       if (!config) return fail("邮件邀请暂未开放。", 503);
-      const link = await transaction(async (db) => {
+      const link = await transaction(pool, async (db) => {
         await lockWorkspace(db, req.workspaceId);
         const { rowCount } = await db.query(
           "SELECT 1 FROM workspace_members WHERE workspace_id=$1 AND user_id=$2 AND role='owner' AND revoked_at IS NULL",
@@ -295,6 +337,13 @@ export function registerEmailAuth(
           [req.workspaceId, email],
         );
         if (existing) fail("此邮箱已加入工作区", 409);
+        const { rowCount: pending } = await db.query(
+          `SELECT 1 FROM email_links l WHERE l.workspace_id=$1 AND l.email=$2
+           AND l.purpose='invite' AND ${usableLink}`,
+          [req.workspaceId, email],
+        );
+        if (pending)
+          fail("此邮箱已有待接受的邀请，请先撤销原邀请再发送。", 409);
         return issueLink(db, req.workspaceId, email, "invite", role);
       });
       await sendLink(link, config);
@@ -305,8 +354,8 @@ export function registerEmailAuth(
   app.get("/api/invitations", async (req) => {
     if (member(req).role !== "owner") fail("只有工作区管理员可以管理邀请", 403);
     return sql(
-      `SELECT id,email,role,expires_at FROM email_links WHERE workspace_id=$1 AND purpose='invite'
-       AND role<>'owner' AND expires_at>now() AND used_at IS NULL AND revoked_at IS NULL ORDER BY created_at DESC`,
+      `SELECT id,email,role,expires_at FROM email_links l WHERE workspace_id=$1 AND purpose='invite'
+       AND role<>'owner' AND ${usableLink} ORDER BY created_at DESC`,
       [req.workspaceId],
     );
   });
@@ -314,19 +363,25 @@ export function registerEmailAuth(
   app.delete("/api/invitations/:id", async (req) => {
     if (member(req).role !== "owner") fail("只有工作区管理员可以管理邀请", 403);
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
-    const { rowCount } = await pool.query(
-      `UPDATE email_links SET revoked_at=now() WHERE id=$1 AND workspace_id=$2 AND purpose='invite'
-       AND role<>'owner' AND used_at IS NULL AND revoked_at IS NULL`,
-      [id, req.workspaceId],
-    );
-    if (!rowCount) fail("邀请不存在或已失效", 404);
+    await transaction(pool, async (db) => {
+      await lockWorkspace(db, req.workspaceId);
+      const {
+        rows: [invite],
+      } = await db.query<{ email: string }>(
+        `SELECT email FROM email_links l WHERE id=$1 AND workspace_id=$2
+         AND purpose='invite' AND role<>'owner' AND ${usableLink}`,
+        [id, req.workspaceId],
+      );
+      if (!invite) fail("邀请不存在或已失效", 404);
+      await revokeInvitations(db, req.workspaceId, invite.email);
+    });
     return { ok: true };
   });
 
   app.delete("/api/members/:id", async (req) => {
     if (member(req).role !== "owner") fail("只有工作区管理员可以移除成员", 403);
     const { id } = z.object({ id: z.uuid() }).parse(req.params);
-    await transaction(async (db) => {
+    await transaction(pool, async (db) => {
       await lockWorkspace(db, req.workspaceId);
       const { rowCount } = await db.query(
         `UPDATE workspace_members SET revoked_at=now() WHERE workspace_id=$1 AND user_id=$2

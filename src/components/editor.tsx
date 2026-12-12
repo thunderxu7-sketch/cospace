@@ -21,6 +21,7 @@ import {
   Table2,
 } from "lucide-react";
 import { api, websocketUrl } from "@/lib/api";
+import { trackDocumentSync } from "@/lib/document-sync";
 import type { Member, DocContext } from "@/lib/types";
 
 export default function DocumentEditor(props: {
@@ -30,12 +31,15 @@ export default function DocumentEditor(props: {
   onAi: (context: DocContext) => void;
   pilot?: boolean;
   workspaceId?: string;
+  onLeaveGuard?: (guard: (() => boolean) | null) => void;
 }) {
   const [resource, setResource] = useState<{
     doc: Y.Doc;
     provider: HocuspocusProvider;
+    canLeave: () => boolean;
   } | null>(null);
   const [status, setStatus] = useState("正在连接");
+  const [ready, setReady] = useState(false);
   const [revision, setRevision] = useState<number | null>(null);
   useEffect(() => {
     const doc = new Y.Doc();
@@ -45,41 +49,20 @@ export default function DocumentEditor(props: {
           "cospace-" + props.user.id + "-" + props.id,
           doc,
         );
-    let active = true;
-    let version = 0;
-    let saved: { savedHash: string; revision: number } | null = null;
-    function checkSaved() {
-      const checkpoint = saved;
-      const check = ++version;
-      setRevision(null);
-      if (!checkpoint) return;
-      void crypto.subtle
-        .digest("SHA-256", new Uint8Array(Y.encodeStateAsUpdate(doc)))
-        .then((bytes) => {
-          if (!active || check !== version) return;
-          const hash = Array.from(new Uint8Array(bytes), (byte) =>
-            byte.toString(16).padStart(2, "0"),
-          ).join("");
-          if (hash === checkpoint.savedHash) setRevision(checkpoint.revision);
-        })
-        .catch(() => {});
-    }
-    function acceptSaved(checkpoint: {
-      savedHash?: string;
-      revision?: number;
-    }) {
-      if (
-        !active ||
-        !checkpoint.savedHash ||
-        !Number.isInteger(checkpoint.revision)
-      )
-        return;
-      const revision = checkpoint.revision!;
-      if (saved && saved.revision > revision) return;
-      saved = { savedHash: checkpoint.savedHash, revision };
-      checkSaved();
-    }
-    if (props.pilot) doc.on("update", checkSaved);
+    const sync = props.pilot
+      ? trackDocumentSync(
+          doc,
+          {
+            workspaceId: props.workspaceId,
+            userId: props.user.id,
+            documentId: props.id,
+          },
+          setRevision,
+        )
+      : null;
+    const offline = props.pilot
+      ? "离线 · 请保留此页面，重连后自动同步"
+      : "离线 · 更改保存在本机";
     const provider = new HocuspocusProvider({
       url: props.pilot
         ? websocketUrl("/ws/collab")
@@ -96,42 +79,48 @@ export default function DocumentEditor(props: {
               : {}),
           })
         ).token,
-      onStatus: ({ status }) =>
-        setStatus(
-          status === "connected"
-            ? "协作已连接"
-            : status === "connecting"
-              ? "正在重连"
-              : props.pilot
-                ? "离线 · 请保留此页面"
-                : "离线 · 更改保存在本机",
-        ),
+      onClose: () => setStatus(offline),
       onAuthenticationFailed: () => setStatus("协作授权失败，请重新登录"),
       onSynced: ({ state }) => {
-        if (props.pilot && state) {
+        if (!state) return;
+        setStatus("协作已连接");
+        setReady(true);
+        if (sync) {
+          if (provider.authorizedScope === "read-write") sync.restore();
           void api<DocContext>("/documents/" + props.id + "/context", {
             workspaceId: props.workspaceId,
           })
-            .then(acceptSaved)
+            .then(sync.acceptSaved)
             .catch(() => {});
         }
       },
       onStateless: ({ payload }) => {
-        if (props.pilot) acceptSaved(JSON.parse(payload));
+        sync?.acceptSaved(JSON.parse(payload));
       },
     });
-    setResource({ doc, provider });
+    setResource({ doc, provider, canLeave: sync?.canLeave ?? (() => true) });
     return () => {
-      active = false;
-      doc.off("update", checkSaved);
+      sync?.destroy();
       provider.destroy();
       void cache?.destroy();
       doc.destroy();
     };
   }, [props.id, props.user.id, props.pilot, props.workspaceId]);
+  const { onLeaveGuard } = props;
+  useEffect(() => {
+    if (!resource || !onLeaveGuard) return;
+    onLeaveGuard(resource.canLeave);
+    return () => onLeaveGuard(null);
+  }, [resource, onLeaveGuard]);
   if (!resource) return <div className="loading">正在打开文档…</div>;
   return (
-    <EditorBody {...props} {...resource} status={status} revision={revision} />
+    <EditorBody
+      {...props}
+      {...resource}
+      status={status}
+      ready={ready}
+      revision={revision}
+    />
   );
 }
 function EditorBody({
@@ -142,6 +131,7 @@ function EditorBody({
   doc,
   provider,
   status,
+  ready,
   pilot,
   workspaceId,
   revision,
@@ -153,20 +143,13 @@ function EditorBody({
   doc: Y.Doc;
   provider: HocuspocusProvider;
   status: string;
+  ready: boolean;
   pilot?: boolean;
   workspaceId?: string;
   revision: number | null;
 }) {
   const [error, setError] = useState("");
-  const [ready, setReady] = useState(provider.synced);
   const [, redraw] = useState(0);
-  useEffect(() => {
-    const sync = () => setReady(true);
-    provider.on("synced", sync);
-    return () => {
-      provider.off("synced", sync);
-    };
-  }, [provider]);
   const editor = useEditor({
     immediatelyRender: false,
     editable: user.role !== "viewer",
@@ -195,10 +178,18 @@ function EditorBody({
   async function ai(rewrite = false) {
     if (!editor) return;
     try {
+      const requested = pilot ? Y.snapshot(doc) : null;
       const context = await api<DocContext>("/documents/" + id + "/context", {
         workspaceId,
       });
-      if (pilot && (revision === null || context.revision !== revision)) {
+      if (doc.isDestroyed) return;
+      if (
+        requested &&
+        (!provider.synced ||
+          revision === null ||
+          context.revision !== revision ||
+          !Y.equalSnapshots(requested, Y.snapshot(doc)))
+      ) {
         setError("请等文档保存后再提取行动项。");
         return;
       }
@@ -212,6 +203,7 @@ function EditorBody({
         context.blockIndex = index;
         context.selectedText = block.textContent;
       }
+      setError("");
       onAi(context);
     } catch (e) {
       setError((e as Error).message);
@@ -276,7 +268,7 @@ function EditorBody({
         <div>
           <FileText size={17} />
           <strong>{title}</strong>
-          <span className="document-sync">
+          <span className="document-sync" role="status">
             <i />
             {pilot && status === "协作已连接"
               ? revision === null
@@ -349,7 +341,7 @@ function EditorBody({
                 写下会议决定，例如「周五前整理试用反馈」。
               </p>
             )}
-            <EditorContent editor={editor} />
+            {(!pilot || ready) && <EditorContent editor={editor} />}
           </div>
         </div>
       </div>

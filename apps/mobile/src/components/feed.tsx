@@ -11,7 +11,7 @@ import {
   Text,
   View,
 } from "react-native";
-import { useConnected, type useFeed, useIdentity } from "@/core/queries";
+import { type useFeed, useIdentity } from "@/core/queries";
 import { friendlyError } from "@/core/transport";
 import { colors } from "./theme";
 import {
@@ -70,7 +70,7 @@ export function FeedList<Item extends { id: string }>({
   emptyTitle: string;
   emptyMessage?: string;
 }) {
-  const connected = useConnected();
+  const { connected } = feed;
   const [refreshing, setRefreshing] = useState(false);
   const hasRows = feed.items.length > 0;
 
@@ -96,16 +96,7 @@ export function FeedList<Item extends { id: string }>({
       maxToRenderPerBatch={10}
       windowSize={7}
       onEndReachedThreshold={0.45}
-      onEndReached={() => {
-        if (
-          connected &&
-          feed.hasNextPage &&
-          !feed.isFetching &&
-          !feed.isFetchNextPageError
-        ) {
-          void feed.fetchNextPage({ cancelRefetch: false });
-        }
-      }}
+      onEndReached={() => feed.loadMore("end")}
       refreshControl={
         <RefreshControl
           refreshing={refreshing}
@@ -155,12 +146,14 @@ export function FeedList<Item extends { id: string }>({
       ListFooterComponent={
         feed.isFetchingNextPage ? (
           <ActivityIndicator style={styles.footer} color={colors.primary} />
-        ) : connected && feed.isFetchNextPageError ? (
+        ) : connected && feed.hasNextPage ? (
           <View style={styles.footer}>
             <Button
-              label="重新加载更多"
+              testID="load-more"
+              label={feed.isFetchNextPageError ? "重新加载更多" : "加载更多"}
               tone="outline"
-              onPress={() => void feed.fetchNextPage({ cancelRefetch: false })}
+              disabled={feed.isFetching}
+              onPress={() => feed.loadMore("manual")}
             />
           </View>
         ) : null

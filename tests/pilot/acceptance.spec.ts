@@ -1,60 +1,17 @@
-import {
-  expect,
-  test,
-  type Page,
-  type APIRequestContext,
-} from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { readFile } from "node:fs/promises";
-
-const origin = process.env.COSPACE_PILOT_TEST_ORIGIN!;
-const mailOrigin = process.env.COSPACE_PILOT_TEST_MAIL_ORIGIN!;
-const https = new URL(origin).protocol === "https:";
+import {
+  origin,
+  mailOrigin,
+  https,
+  mailLink,
+  join,
+  write,
+  workspace,
+  createDoc,
+} from "./fixture";
 const owner = "owner@example.test";
 const member = "member@example.test";
-
-async function mailLink(inbox: string) {
-  const response = await fetch(
-    mailOrigin + "/test/mail/" + encodeURIComponent(inbox),
-  );
-  expect(response.ok).toBe(true);
-  const link = (await response.text()).match(
-    /https?:\/\/[^\s]+#(?:invite|login)=[A-Za-z0-9_-]+/,
-  )?.[0];
-  expect(link).toBeDefined();
-  return link!;
-}
-async function join(page: Page, link: string, name: string) {
-  await page.goto(link);
-  await page.getByLabel("显示名称").fill(name);
-  await page.getByRole("button", { name: "确认加入" }).click();
-}
-async function write(
-  api: APIRequestContext,
-  path: string,
-  data?: unknown,
-  method = "POST",
-) {
-  return api.fetch(origin + "/api" + path, {
-    method,
-    headers: { origin },
-    ...(data === undefined ? {} : { data }),
-  });
-}
-async function workspace(page: Page) {
-  const response = await page.request.get(origin + "/api/workspace");
-  expect(response.ok()).toBe(true);
-  return response.json();
-}
-async function createDoc(page: Page, title: string) {
-  await page.getByRole("button", { name: "新建文档" }).click();
-  await page.getByLabel("文档名称").fill(title);
-  await page.getByRole("button", { name: "保存名称" }).click();
-  await expect(page.getByRole("heading", { name: title })).toBeVisible();
-  await expect(page.getByText("已保存", { exact: true })).toBeVisible();
-  return (await workspace(page)).documents.find(
-    (doc: { title: string }) => doc.title === title,
-  ).id as string;
-}
 async function generate(page: Page) {
   await page.getByRole("button", { name: "提取行动项", exact: true }).click();
   await page.getByRole("button", { name: "生成提取行动项" }).click();
@@ -95,6 +52,7 @@ test("two email accounts and workspaces complete the reviewed action-item flow",
     a.getByRole("heading", { name: "Alpha", exact: true }),
   ).toBeVisible();
   const alpha = await workspace(a);
+  expect(alpha.ai.provider).toBe("Ollama");
   expect(await alphaOwner.cookies(origin)).toEqual(
     expect.arrayContaining([
       expect.objectContaining({

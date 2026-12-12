@@ -86,7 +86,10 @@ await sql(
   "UPDATE runs SET status='failed',error='服务已重启，请重新生成建议。' WHERE status='running' AND ((workspace_id<>$1)=$2)",
   [demoWorkspace, pilot],
 );
-const sockets = new Map<WebSocket, WorkspaceSession>();
+const sockets = new Map<
+  WebSocket,
+  WorkspaceSession & { sessionHash: string }
+>();
 const wss = new WebSocketServer({ noServer: true, maxPayload: 32768 });
 function broadcast(event: unknown, workspaceId = demoWorkspace) {
   const data = JSON.stringify(event);
@@ -111,13 +114,21 @@ function presence(workspaceId: string) {
     workspaceId,
   );
 }
-function closeMemberConnections(workspaceId: string, userId: string) {
+function closeMemberConnections(
+  workspaceId: string,
+  userId: string,
+  sessionHash?: string,
+) {
   for (const [ws, identity] of sockets) {
-    if (identity.workspaceId === workspaceId && identity.id === userId)
+    if (
+      identity.workspaceId === workspaceId &&
+      identity.id === userId &&
+      (sessionHash === undefined || identity.sessionHash === sessionHash)
+    )
       ws.close(4001);
   }
-  closeDocumentConnections(workspaceId, userId);
-  broadcast({ kind: "refresh" }, workspaceId);
+  closeDocumentConnections(workspaceId, userId, sessionHash);
+  if (sessionHash === undefined) broadcast({ kind: "refresh" }, workspaceId);
 }
 async function recordEvent(
   kind: string,
@@ -216,10 +227,14 @@ app.post(
   },
 );
 app.post("/api/logout", async (req: any, reply) => {
-  await sql("DELETE FROM sessions WHERE token=$1", [
-    digest(req.cookies.cs_session),
+  const sessionHash = digest(req.cookies.cs_session);
+  const { rowCount } = await pool.query("DELETE FROM sessions WHERE token=$1", [
+    sessionHash,
   ]);
-  closeMemberConnections(req.workspaceId, member(req).id);
+  // A workspace switch can consume the old session between authentication
+  // and DELETE. Don't claim success or clear its replacement cookie.
+  if (pilot && !rowCount) fail("登录状态已变更，请刷新页面后重新退出。", 409);
+  closeMemberConnections(req.workspaceId, member(req).id, sessionHash);
   reply.clearCookie("cs_session", { path: "/" });
   return { ok: true };
 });
@@ -657,6 +672,59 @@ async function approvedItems(
   return approved;
 }
 
+type ScheduleChange = Pick<Task, "id" | "version" | "start_at" | "end_at">;
+
+// Check the complete resulting schedule, including tasks outside the batch.
+// Apply and undo lock the same rows in the same order.
+async function replaceSchedule(
+  db: PoolClient,
+  workspaceId: string,
+  changes: ScheduleChange[],
+  undo = false,
+) {
+  const { rows } = await db.query<Task>(
+    "SELECT id,assignee,version,start_at,end_at FROM tasks WHERE workspace_id=$1 ORDER BY id FOR UPDATE",
+    [workspaceId],
+  );
+  const byId = new Map(rows.map((task) => [task.id, task]));
+  const previous: ScheduleChange[] = [];
+  for (const change of changes) {
+    const task = byId.get(change.id);
+    if (!task || task.version !== change.version)
+      fail(
+        undo
+          ? "排期有后续修改，请手动调整。"
+          : "部分任务已被修改，请重新生成排期。",
+        409,
+      );
+    if (!validWindow(change.start_at, change.end_at)) fail("排期时间无效");
+    previous.push({
+      id: task.id,
+      start_at: task.start_at,
+      end_at: task.end_at,
+      version: task.version + 1,
+    });
+    task.start_at = change.start_at;
+    task.end_at = change.end_at;
+  }
+  for (const change of changes) {
+    const task = byId.get(change.id)!;
+    if (rows.some((other) => other.id !== task.id && overlaps(task, other)))
+      fail(
+        undo
+          ? "原时段已被占用，无法撤销排期。"
+          : "建议中存在同一成员的时间冲突，请调整后重新生成。",
+        409,
+      );
+  }
+  for (const change of changes)
+    await db.query(
+      "UPDATE tasks SET start_at=$2,end_at=$3,version=version+1 WHERE id=$1 AND workspace_id=$4",
+      [change.id, change.start_at, change.end_at, workspaceId],
+    );
+  return previous;
+}
+
 async function applyRun(req: FastifyRequest): Promise<ApplyRunResponse> {
   const user = write(req);
   const { id } = z.object({ id: z.uuid() }).parse(req.params);
@@ -706,37 +774,7 @@ async function applyRun(req: FastifyRequest): Promise<ApplyRunResponse> {
         ...(pilot ? { approved } : {}),
       } satisfies CreateTasksResult & { approved?: Operation["tasks"] };
     } else {
-      const { rows: all } = await c.query(
-        "SELECT * FROM tasks WHERE workspace_id=$1 ORDER BY id FOR UPDATE",
-        [req.workspaceId],
-      );
-      const previous = all
-        .filter((t) => op.schedules!.some((s) => s.id === t.id))
-        .map((t) => ({
-          id: t.id,
-          start_at: t.start_at,
-          end_at: t.end_at,
-          version: t.version + 1,
-        }));
-      for (const s of op.schedules!) {
-        const t = all.find((t) => t.id === s.id);
-        if (!t || t.version !== s.version)
-          fail("部分任务已被修改，请重新生成排期。", 409);
-        if (!validWindow(s.start_at, s.end_at)) fail("排期时间无效");
-        Object.assign(t, s);
-      }
-      for (let i = 0; i < all.length; i++)
-        for (let j = i + 1; j < all.length; j++)
-          if (
-            overlaps(all[i], all[j]) &&
-            op.schedules!.some((s) => s.id === all[i].id || s.id === all[j].id)
-          )
-            fail("建议中存在同一成员的时间冲突，请调整后重新生成。", 409);
-      for (const s of op.schedules!)
-        await c.query(
-          "UPDATE tasks SET start_at=$2,end_at=$3,version=version+1 WHERE id=$1 AND workspace_id=$4",
-          [s.id, s.start_at, s.end_at, req.workspaceId],
-        );
+      const previous = await replaceSchedule(c, req.workspaceId, op.schedules!);
       result = { count: op.schedules!.length, previous };
     }
     await c.query("UPDATE runs SET status='applied',result=$2 WHERE id=$1", [
@@ -827,23 +865,7 @@ app.post("/api/runs/:id/undo", async (req: any) => {
         [run.result.taskIds, req.workspaceId],
       );
     } else {
-      const previous = run.result.previous;
-      const { rows: tasks } = await c.query(
-        "SELECT * FROM tasks WHERE id=ANY($1::uuid[]) AND workspace_id=$2 ORDER BY id FOR UPDATE",
-        [previous.map((t: any) => t.id), req.workspaceId],
-      );
-      if (
-        tasks.length !== previous.length ||
-        previous.some(
-          (p: any) => tasks.find((t) => t.id === p.id)?.version !== p.version,
-        )
-      )
-        fail("排期有后续修改，请手动调整。", 409);
-      for (const p of previous)
-        await c.query(
-          "UPDATE tasks SET start_at=$2,end_at=$3,version=version+1 WHERE id=$1 AND workspace_id=$4",
-          [p.id, p.start_at, p.end_at, req.workspaceId],
-        );
+      await replaceSchedule(c, req.workspaceId, run.result.previous, true);
     }
     await c.query("UPDATE runs SET status='undone' WHERE id=$1", [id]);
     const change = await recordEvent(
@@ -874,12 +896,12 @@ app.server.on("upgrade", async (req, socket, head) => {
     }
     const token = app.parseCookie(req.headers.cookie || "").cs_session;
     const user = await session(token);
-    if (!user) {
+    if (!user || !token) {
       socket.destroy();
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      sockets.set(ws, user);
+      sockets.set(ws, { ...user, sessionHash: digest(token) });
       ws.send(JSON.stringify({ kind: "refresh" }));
       presence(user.workspaceId);
       const timer = setInterval(async () => {

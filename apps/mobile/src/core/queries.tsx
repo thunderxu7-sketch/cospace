@@ -18,8 +18,9 @@ import {
   useSyncExternalStore,
 } from "react";
 import { AppState } from "react-native";
+import { createFeedPagination } from "./feed-pagination";
 import { useSession } from "./session";
-import { ApiError, ConnectionError } from "./transport";
+export { isUncertain } from "./transport";
 
 const subscribeOnline = (notify: () => void) => onlineManager.subscribe(notify);
 const isOnline = () => onlineManager.isOnline();
@@ -127,6 +128,9 @@ export function useFeed<Item extends { id: string }>(options: {
   const { call } = useSession();
   const visible = useIsFocused();
   const foreground = useForeground();
+  const connected = useConnected();
+  const active = visible && foreground && connected;
+  const paginate = useMemo(createFeedPagination, [options.route, call]);
   const query = useInfiniteQuery({
     queryKey: options.queryKey,
     queryFn: ({ pageParam, signal }) => {
@@ -144,6 +148,9 @@ export function useFeed<Item extends { id: string }>(options: {
       visible && foreground ? (options.pollInterval ?? false) : false,
   });
   useRefreshOnFocus(query.refetch);
+  useEffect(() => {
+    void paginate("resume", query, active);
+  }, [active, paginate, query]);
 
   const items = useMemo(() => {
     const byId = new Map<string, Item>();
@@ -154,12 +161,11 @@ export function useFeed<Item extends { id: string }>(options: {
     }
     return [...byId.values()];
   }, [query.data]);
-  return { ...query, items };
-}
-
-export function isUncertain(error: unknown) {
-  return (
-    error instanceof ConnectionError ||
-    (error instanceof ApiError && error.status >= 500)
-  );
+  return {
+    ...query,
+    items,
+    connected,
+    loadMore: (trigger: "end" | "manual") =>
+      void paginate(trigger, query, active),
+  };
 }

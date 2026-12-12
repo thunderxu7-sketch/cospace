@@ -285,6 +285,74 @@ test("schedule conflict rejects the whole batch and a valid schedule can be undo
       .rows[0],
   ).toEqual({ start_at: null, version: 3 });
 });
+test("undo refuses to restore a slot taken by another task and leaves the entire batch applied", async ({
+  request,
+}) => {
+  await login(request);
+  const a = await create(request),
+    b = await create(request),
+    other = await create(request);
+  const slot = {
+    start_at: "2031-05-05T01:00:00Z",
+    end_at: "2031-05-05T02:00:00Z",
+  };
+  const occupy = async (id: string) => {
+    const r = await request.patch("/api/tasks/" + id, {
+      headers: { origin },
+      data: { ...slot, version: 1 },
+    });
+    expect(r.ok()).toBe(true);
+  };
+  await occupy(a.id);
+  const run = await proposal({
+    type: "schedule_tasks",
+    schedules: [
+      {
+        id: a.id,
+        version: 2,
+        start_at: "2031-05-05T03:00:00Z",
+        end_at: "2031-05-05T04:00:00Z",
+      },
+      {
+        id: b.id,
+        version: 1,
+        start_at: "2031-05-05T05:00:00Z",
+        end_at: "2031-05-05T06:00:00Z",
+      },
+    ],
+  });
+  const url = "/api/runs/" + run;
+  expect(
+    (await request.post(url + "/apply", { headers: { origin } })).ok(),
+  ).toBe(true);
+  await occupy(other.id);
+  const state = async () =>
+    (
+      await db.query(
+        "SELECT id,version,start_at,end_at FROM tasks WHERE id=ANY($1::uuid[]) ORDER BY id",
+        [[a.id, b.id, other.id]],
+      )
+    ).rows;
+  const before = await state();
+  const undo = () => request.post(url + "/undo", { headers: { origin } });
+  expect((await undo()).status()).toBe(409);
+  expect(await state()).toEqual(before);
+  expect(
+    (await db.query("SELECT status FROM runs WHERE id=$1", [run])).rows[0]
+      .status,
+  ).toBe("applied");
+  const cleared = await request.patch("/api/tasks/" + other.id, {
+    headers: { origin },
+    data: { version: 2, start_at: null, end_at: null },
+  });
+  expect(cleared.ok()).toBe(true);
+  expect((await undo()).ok()).toBe(true);
+  const after = await state();
+  expect(after.find((t) => t.id === a.id).start_at.toISOString()).toBe(
+    new Date(slot.start_at).toISOString(),
+  );
+  expect(after.find((t) => t.id === b.id).start_at).toBeNull();
+});
 test("budget optimistic version check preserves newer snapshot", async ({
   request,
 }) => {

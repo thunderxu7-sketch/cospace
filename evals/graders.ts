@@ -375,8 +375,16 @@ export function gradeRewrite(testCase: EvalCase, output: string): GradeResult {
   });
 
   if (Array.isArray(assertions.mustPreserveTokens)) {
-    const missing = assertions.mustPreserveTokens.filter(
-      (token: string) => !trimmed.includes(token),
+    // Keep each number intact, including its sign, decimal part and exponent.
+    const numbers = new Set(
+      trimmed.match(
+        /[+-]?(?:\d+(?:,\d{3})*(?:\.\d+)?|\.\d+)(?:[eE][+-]?\d+)?/g,
+      ),
+    );
+    const missing = assertions.mustPreserveTokens.filter((token) =>
+      /^\d+(?:\.\d+)?$/.test(token)
+        ? !numbers.has(token)
+        : !trimmed.includes(token),
     );
     checks.push({
       name: "preserve_tokens",

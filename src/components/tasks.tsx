@@ -10,7 +10,7 @@ import {
   type ColumnDef,
   type SortingState,
 } from "@tanstack/react-table";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer } from "@tanstack/react-virtual";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -25,6 +25,11 @@ import type { Workspace, Task } from "@/lib/types";
 import { api } from "@/lib/api";
 const statuses = { todo: "待开始", doing: "进行中", done: "已完成" };
 const priorities = { high: "高优先", medium: "中优先", low: "低优先" };
+type TitleDraft = {
+  base: Task;
+  value: string;
+  saving?: boolean;
+};
 export default function Tasks({
   data,
   readonly,
@@ -41,6 +46,7 @@ export default function Tasks({
   const [sorting, setSorting] = useState<SortingState>([]);
   const [creating, setCreating] = useState(false);
   const [title, setTitle] = useState("");
+  const [drafts, setDrafts] = useState<Record<string, TitleDraft>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const scroll = useRef<HTMLDivElement>(null);
@@ -49,30 +55,63 @@ export default function Tasks({
   const save = (task: Task, patch: Partial<Task>) => {
     void update(task, patch).catch((e) => setError(e.message));
   };
+  function setDraft(id: string, draft: TitleDraft | null) {
+    setDrafts((previous) => {
+      const next = { ...previous };
+      if (draft) next[id] = draft;
+      else delete next[id];
+      return next;
+    });
+  }
+  async function commitTitle(task: Task) {
+    const draft = drafts[task.id];
+    if (readonly || !draft || draft.saving) return;
+    const value = draft.value.trim();
+    if (!value || value === draft.base.title || value === task.title) {
+      setDraft(task.id, null);
+      return;
+    }
+    setError("");
+    setDraft(task.id, { ...draft, saving: true });
+    try {
+      // Keep the version from the first edit, even if this task was refreshed.
+      await update(draft.base, { title: value });
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : "任务更新失败。";
+      setError(`${message} 未保存的任务名称「${value}」`);
+    } finally {
+      setDraft(task.id, null);
+    }
+  }
+  // flexRender treats a new inline column renderer as a new component type.
+  // Render this input directly so a workspace refresh keeps the same DOM node.
+  function renderTitle(task: Task) {
+    const draft = drafts[task.id];
+    return (
+      <input
+        className="task-title-input"
+        aria-label={"任务名称 " + task.title}
+        value={draft?.value ?? task.title}
+        readOnly={readonly || draft?.saving}
+        onChange={(event) =>
+          setDraft(task.id, {
+            base: draft?.base ?? task,
+            value: event.currentTarget.value,
+          })
+        }
+        onBlur={() => void commitTitle(task)}
+        onKeyDown={(event) => {
+          if (event.key === "Enter" && !event.nativeEvent.isComposing)
+            event.currentTarget.blur();
+        }}
+      />
+    );
+  }
   const columns = useMemo<ColumnDef<Task>[]>(
     () => [
       {
         accessorKey: "title",
         header: "任务名称",
-        cell: ({ row }) => (
-          <input
-            className="task-title-input"
-            aria-label={"任务名称 " + row.original.title}
-            defaultValue={row.original.title}
-            key={row.original.version}
-            readOnly={readonly}
-            onBlur={(e) => {
-              if (
-                e.target.value.trim() &&
-                e.target.value !== row.original.title
-              )
-                save(row.original, { title: e.target.value.trim() });
-            }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") e.currentTarget.blur();
-            }}
-          />
-        ),
       },
       {
         accessorKey: "status",
@@ -182,11 +221,12 @@ export default function Tasks({
         ),
       },
     ],
-    [data.members, readonly, update],
+    [data.members, data.mode, readonly, update],
   );
   const table = useReactTable({
     data: data.tasks,
     columns,
+    getRowId: (task) => task.id,
     state: { sorting, globalFilter: filter },
     onSortingChange: setSorting,
     onGlobalFilterChange: setFilter,
@@ -209,11 +249,23 @@ export default function Tasks({
     getFilteredRowModel: getFilteredRowModel(),
   });
   const rows = table.getRowModel().rows;
+  const editingId = Object.values(drafts).find((draft) => !draft.saving)?.base
+    .id;
+  const editingIndex = useMemo(
+    () => (editingId ? rows.findIndex((row) => row.id === editingId) : -1),
+    [rows, editingId],
+  );
   const virtual = useVirtualizer({
     count: rows.length,
     getScrollElement: () => scroll.current,
     estimateSize: () => 54,
     overscan: 8,
+    // A sorted insertion can move the focused row outside the visible range.
+    rangeExtractor: (range) => {
+      const indices = defaultRangeExtractor(range);
+      if (editingIndex < 0 || indices.includes(editingIndex)) return indices;
+      return [...indices, editingIndex].sort((a, b) => a - b);
+    },
   });
   async function add() {
     const lines = title
@@ -375,7 +427,12 @@ export default function Tasks({
                     >
                       {row.getVisibleCells().map((c) => (
                         <div role="cell" key={c.id}>
-                          {flexRender(c.column.columnDef.cell, c.getContext())}
+                          {c.column.id === "title"
+                            ? renderTitle(row.original)
+                            : flexRender(
+                                c.column.columnDef.cell,
+                                c.getContext(),
+                              )}
                         </div>
                       ))}
                     </div>

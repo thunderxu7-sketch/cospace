@@ -419,6 +419,82 @@ test("two devices confirming concurrently receive one batch of task IDs", async 
   ).toBe(409);
 });
 
+test("mobile recovery waits for a timed-out decision and retries return the same receipt", async ({
+  web,
+  mobile,
+  fixtures,
+}) => {
+  const run = await fixtures.seedRun();
+  const request = await web();
+  const headers = await connectMobile(request, mobile, fixtures);
+  const path = detail(run.id);
+  const blocker = await fixtures.database.connect();
+  const timeout = new AbortController();
+
+  async function waitingFor(pid: number) {
+    let waiter: number | undefined;
+    await expect
+      .poll(async () => {
+        const { rows } = await fixtures.database.query<{ pid: number }>(
+          "SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND $1::int=ANY(pg_blocking_pids(pid))",
+          [pid],
+        );
+        waiter = rows[0]?.pid;
+        return waiter;
+      })
+      .toBeDefined();
+    return waiter!;
+  }
+
+  let recovery: Promise<APIResponse>;
+  try {
+    await blocker.query("BEGIN");
+    // The second task's foreign key check waits here, after apply locked the run.
+    const { rows } = await blocker.query<{ pid: number }>(
+      "SELECT pg_backend_pid() AS pid FROM users WHERE id='chen' FOR UPDATE",
+    );
+    const post = fetch(`${apiOrigin}${path}/apply`, {
+      method: "POST",
+      headers,
+      signal: timeout.signal,
+    }).then(
+      () => false,
+      () => timeout.signal.aborted,
+    );
+    const deciding = await waitingFor(rows[0].pid);
+    // Trigger the phone's abort at the lock barrier instead of sleeping for 8s.
+    timeout.abort();
+    expect(await post).toBe(true);
+    expect(await json<RunDetail>(await request.get(path))).toMatchObject({
+      status: "ready",
+    });
+    recovery = mobile.get(path, { headers });
+    await waitingFor(deciding);
+  } finally {
+    timeout.abort();
+    try {
+      await blocker.query("ROLLBACK");
+    } finally {
+      blocker.release();
+    }
+  }
+
+  const receipt = await json<RunDetail>(await recovery);
+  expect(receipt.status).toBe("applied");
+  const retry = await json<{ result: CreateTasksResult }>(
+    await mobile.post(`${path}/apply`, { headers }),
+  );
+  expect(retry.result).toEqual(receipt.result);
+  expect(retry.result.taskIds).toHaveLength(run.titles.length);
+  const { rows } = await fixtures.database.query<{ id: string }>(
+    "SELECT id FROM tasks WHERE source=$1",
+    [run.id],
+  );
+  expect(rows.map(({ id }) => id).sort()).toEqual(
+    [...retry.result.taskIds].sort(),
+  );
+});
+
 test("a committed confirmation with a lost HTTP response recovers the original receipt", async ({
   web,
   mobile,
